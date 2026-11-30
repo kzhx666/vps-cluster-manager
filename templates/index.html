@@ -39,6 +39,9 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           全局统一配置
         </button>
+        <button id="btn-sendzhong" class="btn btn-primary-outline" onclick="openSendzhongModal()" title="检测各 VPS 出口 IP 是否送中（Google跳转 + YouTube地区限制）">
+          🎯 送中检测
+        </button>
         <button id="btn-open-terminal" class="btn btn-secondary" onclick="openTerminalModalDirect()" title="查看所有任务的实时执行控制台与过程输出">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
           🖥️ 任务控制台
@@ -68,6 +71,7 @@
             <button class="dropdown-item" onclick="triggerBatchOp('update_cloudflared')">☁️ 批量升级 Cloudflare 隧道 (cloudflared)</button>
             <button class="dropdown-item" onclick="triggerBatchOp('push_nodes')">🚀 批量推送节点至订阅管理平台</button>
             <button class="dropdown-item" onclick="triggerBatchOp('update_script')">📝 批量更新 sb 本地运维脚本</button>
+            <button class="dropdown-item" onclick="cnCheckAll()">🇨🇳 批量国内探活（判断是否被墙）</button>
             <button class="dropdown-item" onclick="triggerBatchOp('reapply_bbr')">⚡ 批量刷新激活 BBR+fq</button>
             <div class="dropdown-divider"></div>
             <button class="dropdown-item text-rose" onclick="triggerBatchOp('uninstall')">🗑️ 批量彻底卸载清理</button>
@@ -1005,5 +1009,45 @@
   </aside>
 
   <script src="/static/js/main.js?v={{ js_version or '3.0' }}"></script>
+
+  <!-- 送中检测模态框 -->
+  <div id="modal-sendzhong" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog" style="max-width:760px;">
+      <div class="modal-header">
+        <h3 style="margin:0;">🎯 IP 送中检测</h3>
+        <button class="modal-close" onclick="closeModal('modal-sendzhong')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="color:var(--text-secondary,#8d97ad);font-size:13px;margin:0 0 16px;line-height:1.6;">
+          基于 <b>Google 是否跳转 .com.hk/.cn</b> 与 <b>YouTube Premium 是否提示地区不可用</b> 双重判据，
+          通过 SSH 在目标 VPS 上实测其出口 IP。勾选服务器后检测，或检测全部。
+        </p>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;">
+          <button class="btn btn-sm btn-primary" id="btn-sz-run" onclick="runSendzhongCheck()">🚀 检测选中服务器</button>
+          <button class="btn btn-sm btn-secondary" onclick="runSendzhongCheck(true)">🌐 检测全部</button>
+          <span id="sz-status" style="font-size:12px;color:var(--text-secondary,#8d97ad);"></span>
+        </div>
+        <div id="sz-results"></div>
+      </div>
+    </div>
+  </div>
+<style>
+.sz-card{border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:14px 16px;margin-bottom:10px;background:rgba(255,255,255,.03);}
+.sz-card.safe{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.07);}
+.sz-card.warn{border-color:rgba(245,158,11,.45);background:rgba(245,158,11,.07);}
+.sz-card.danger{border-color:rgba(239,68,68,.45);background:rgba(239,68,68,.07);}
+.sz-head{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+.sz-name{font-weight:600;font-size:14px;}
+.sz-host{font-size:11px;color:var(--text-secondary,#8d97ad);}
+.sz-badge{font-size:12px;font-weight:700;padding:3px 12px;border-radius:100px;}
+.sz-badge.safe{color:#4ade80;background:rgba(34,197,94,.15);}
+.sz-badge.warn{color:#fbbf24;background:rgba(245,158,11,.15);}
+.sz-badge.danger{color:#f87171;background:rgba(239,68,68,.15);}
+.sz-meta{font-size:12px;color:var(--text-secondary,#8d97ad);margin-top:8px;line-height:1.7;word-break:break-all;}
+.sz-meta b{color:var(--text-primary,#e8edf7);}
+.sz-spin{display:inline-block;width:13px;height:13px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:szsp .7s linear infinite;vertical-align:-2px;margin-right:5px;}
+@keyframes szsp{to{transform:rotate(360deg)}}
+</style>
+
 </body>
 </html>
