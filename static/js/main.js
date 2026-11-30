@@ -2601,3 +2601,19 @@ async function runSendzhongCheck(all){
     if(btn){ btn.disabled=false; btn.textContent='🚀 检测选中服务器'; }
   }
 }
+
+
+// ===== 一键装 WARP =====
+async function warpDeploy(serverIds){
+  const ids = (serverIds && serverIds.length) ? serverIds : (typeof getSelectedIds==='function'?getSelectedIds():[]);
+  if(!ids || ids.length===0){ if(typeof showToast==='function') showToast('请先勾选服务器','error'); return; }
+  if(!confirm('确定给选中的 '+ids.length+' 台 VPS 安装全局 WARP？\n\n将：注册/复用 WARP 凭据 → 全局出站走 WARP → 加 tailnet 防冲突规则 → 开机自启。\n不会卸载现有 sing-box 节点。')) return;
+  try{
+    const res=await fetch('/api/warp_deploy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_ids:ids})});
+    const d=await res.json();
+    if(!d.success){ if(typeof showToast==='function') showToast(d.message||'提交失败','error'); return; }
+    if(typeof showToast==='function') showToast('已提交 WARP 安装任务（'+d.count+' 台）','info');
+    if(typeof openTerminal==='function') openTerminal(d.task_id, '🌐 安装WARP');
+  }catch(e){ if(typeof showToast==='function') showToast('请求失败: '+e.message,'error'); }
+}
+window.warpDeploy = warpDeploy;
