@@ -2979,11 +2979,15 @@ def api_sendzhong_check():
 
     task_id = create_task("sendzhong", "", f"送中检测 ({len(targets)} 台)")
 
+    # 送中判定统一走 IPv4：Google 的地区判定以 IPv4 出口为准，且节点出站多为 IPv4；
+    # 用 redirect_url 不跟随跳转（跟随会丢失 hkredirect 特征），四判据交叉验证避免漏判/错判。
     probe = (
-        "IP=$(curl -s -m 10 https://api.ipify.org 2>/dev/null); "
-        "G=$(curl -sL -m 12 -o /dev/null -w '%{url_effective}' https://www.google.com/ 2>/dev/null); "
-        "Y=$(curl -sL -m 15 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' 'https://www.youtube.com/red?hl=en' 2>/dev/null | grep -io 'not available in your country' | head -1); "
-        "echo \"SENDZHONG|${IP}|${G}|${Y}\""
+        "IP=$(curl -4 -s -m 10 https://api.ipify.org 2>/dev/null); "
+        "G=$(curl -4 -s -m 12 -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
+        "GM=$(curl -4 -s -m 12 -A 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15' -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
+        "NB=$(curl -4 -sL -m 15 -o /dev/null -w '%{url_effective}' https://notebooklm.google.com/ 2>/dev/null); "
+        "Y=$(curl -4 -sL -m 15 'https://www.youtube.com/red?hl=en' 2>/dev/null | grep -io 'not available in your country' | head -1); "
+        "echo \"SENDZHONG|${IP}|${G}|${GM}|${NB}|${Y}\""
     )
 
     import re as _re
@@ -3012,27 +3016,39 @@ def api_sendzhong_check():
             parts = line.split("|")
             ip = parts[1] if len(parts) > 1 else ""
             g = parts[2] if len(parts) > 2 else ""
-            y = parts[3] if len(parts) > 3 else ""
-            g_sent = bool(_re.search(r"google\.com\.hk|google\.cn|google\.com\.tw", g or "", _re.I))
+            gm = parts[3] if len(parts) > 3 else ""
+            nb = parts[4] if len(parts) > 4 else ""
+            y = parts[5] if len(parts) > 5 else ""
+            # 判据1: Google桌面跳转 .hk + hkredirect
+            g_sent = bool(g and ("google.com.hk" in g or "google.cn" in g or "google.com.tw" in g) and "hkredirect" in g)
+            # 判据2: iPhone UA 跳转 google.cn/m
+            gm_sent = bool(gm and ("google.cn" in gm or "google.com.hk" in gm))
+            # 判据3: notebooklm location=unsupported
+            nb_sent = bool(nb and "location=unsupported" in nb)
+            # 判据4: YouTube Premium 地区不可用
             y_sent = bool(y and "not available in your country" in y.lower())
-            hits = (1 if g_sent else 0) + (1 if y_sent else 0)
-            if hits == 2:
+            detail = [("Google跳转", g_sent, g or "-"), ("iPhone跳转", gm_sent, gm or "-"),
+                      ("NotebookLM", nb_sent, nb or "-"), ("YouTube", y_sent, "受限" if y_sent else "正常")]
+            hits = sum(1 for _, h, _ in detail if h)
+            # ≥2 确认送中；1 疑似；0 未送中
+            if hits >= 2:
                 verdict = "确认送中"; level = "danger"
             elif hits == 1:
                 verdict = "疑似送中"; level = "warn"
             else:
                 verdict = "未送中"; level = "safe"
             icon = {"danger": "🚫", "warn": "⚠️", "safe": "✅"}[level]
-            append_task_log(
-                task_id,
-                f"  {icon} {s_name}: {verdict} ({hits}/2) | 出口IP={ip} | Google={g or '?'} | YouTube={'受限' if y_sent else '正常'}",
-                step=f"完成 {s_name}"
-            )
+            marks = " ".join(f"{n}={'X' if h else 'O'}" for n, h, _ in detail)
+            append_task_log(task_id, f"  {icon} {s_name}: {verdict} ({hits}/4) | 出口IPv4={ip} | {marks}", step=f"完成 {s_name}")
+            for dn, dh, dv in detail:
+                append_task_log(task_id, f"      {'✗' if dh else '✓'} {dn}: {dv[:120]}")
             # 持久化到卡片：写入对应服务器的 sz_status 字段
             sz_status = {
-                "verdict": verdict, "level": level, "hits": hits,
+                "verdict": verdict, "level": level, "hits": hits, "total": 4,
                 "exit_ip": ip, "google_url": g, "google_sent": g_sent,
-                "youtube_sent": y_sent, "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                "iphone_sent": gm_sent, "notebooklm_sent": nb_sent, "youtube_sent": y_sent,
+                "detail": [{"name": n, "sent": h, "value": v[:120]} for n, h, v in detail],
+                "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             }
             srv_id = srv.get("id")
             try:

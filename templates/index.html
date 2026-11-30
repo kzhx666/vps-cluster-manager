@@ -1020,8 +1020,8 @@
       </div>
       <div class="modal-body">
         <p style="color:var(--text-secondary,#8d97ad);font-size:13px;margin:0 0 16px;line-height:1.6;">
-          基于 <b>Google 是否跳转 .com.hk/.cn</b> 与 <b>YouTube Premium 是否提示地区不可用</b> 双重判据，
-          通过 SSH 在目标 VPS 上实测其出口 IP。勾选服务器后检测，或检测全部。
+          基于 <b>Google 桌面跳转</b>、<b>iPhone UA 跳转 google.cn</b>、<b>NotebookLM 地区限制</b>、<b>YouTube Premium 地区限制</b> 四重判据（均走 IPv4，与节点实际出站一致），
+          通过 SSH 在目标 VPS 上实测其原生出口 IP，命中 ≥2 项即判定送中。勾选服务器后检测，或检测全部。
         </p>
         <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;">
           <button class="btn btn-sm btn-primary" id="btn-sz-run" onclick="runSendzhongCheck()">🚀 检测选中服务器</button>
