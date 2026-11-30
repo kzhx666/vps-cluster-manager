@@ -2573,16 +2573,16 @@ async function runSendzhongCheck(all){
   const st=document.getElementById('sz-status');
   const ids=(typeof getSelectedIds==='function')?getSelectedIds():[];
   if(!all && (!ids || ids.length===0)){ if(st) st.innerHTML='<span style="color:#fbbf24">请先勾选服务器，或点「检测全部」</span>'; return; }
-  if(btn){ btn.disabled=true; btn.innerHTML='<span class="sz-spin"></span>检测中…'; }
-  if(st) st.textContent='正在通过 SSH 实测，约需 10-30 秒…';
-  const box=document.getElementById('sz-results');
-  if(box) box.innerHTML='<div style="color:#8d97ad;font-size:13px;"><span class="sz-spin"></span>检测中，请稍候…</div>';
+  if(btn){ btn.disabled=true; btn.innerHTML='<span class="sz-spin"></span>提交中…'; }
+  if(st) st.textContent='正在提交检测任务…';
   try{
     const res=await fetch('/api/sendzhong_check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_ids: all?[]:ids})});
     const d=await res.json();
-    if(!d.success){ if(st) st.textContent=d.message||'检测失败'; return; }
-    renderSendzhongResults(d.results);
-    if(st) st.textContent='检测完成';
+    if(!d.success){ if(st) st.textContent=d.message||'提交失败'; return; }
+    if(st) st.textContent='任务已提交，正在打开控制台…';
+    // 打开任务控制台实时看输出（和部署/巡检一致）
+    if(typeof openTerminal==='function'){ openTerminal(d.task_id, '🎯 送中检测'); }
+    closeModal('modal-sendzhong');
   }catch(e){
     if(st) st.textContent='请求失败：'+e;
   }finally{

@@ -2957,7 +2957,7 @@ def reorder_servers():
 
 @app.route('/api/sendzhong_check', methods=['POST'])
 def api_sendzhong_check():
-    """在指定 VPS 上执行送中检测：Google 跳转 + YouTube Premium 地区限制 + 出口 IP。"""
+    """送中检测：立即创建任务返回，后台 SSH 实测各 VPS 出口，日志写入任务控制台。"""
     data = request.get_json() or {}
     server_ids = data.get("server_ids")
     cfg = load_config()
@@ -2970,7 +2970,8 @@ def api_sendzhong_check():
     if not targets:
         return jsonify({"success": False, "message": "未找到任何目标 VPS"}), 400
 
-    # 在目标服务器上执行的检测脚本，用 ||| 分隔字段
+    task_id = create_task("sendzhong", "", f"送中检测 ({len(targets)} 台)")
+
     probe = (
         "IP=$(curl -s -m 10 https://api.ipify.org 2>/dev/null); "
         "G=$(curl -sL -m 12 -o /dev/null -w '%{url_effective}' https://www.google.com/ 2>/dev/null); "
@@ -2978,10 +2979,10 @@ def api_sendzhong_check():
         "echo \"SENDZHONG|${IP}|${G}|${Y}\""
     )
 
+    import re as _re
     from concurrent.futures import ThreadPoolExecutor
 
     def run_single(srv):
-        s_id = srv.get("id")
         s_name = srv.get("name") or srv.get("host")
         s_host = srv.get("host")
         s_port = srv.get("port", 22)
@@ -2989,6 +2990,7 @@ def api_sendzhong_check():
         pwd = srv.get("password")
         key = srv.get("private_key")
         runner = SSHRunner(s_host, s_port, user, pwd, key, timeout=12)
+        append_task_log(task_id, f"▶ 开始检测 {s_name} ({s_host}) ...", step=f"检测 {s_name}")
         try:
             runner.connect()
             code, out = runner.run_cmd(probe, timeout=45)
@@ -2998,34 +3000,52 @@ def api_sendzhong_check():
                 if "SENDZHONG|" in ln:
                     line = ln.strip(); break
             if not line:
-                return {"id": s_id, "name": s_name, "host": s_host, "success": False,
-                        "error": "检测命令无有效返回", "raw": strip_ansi(out)[-300:]}
+                append_task_log(task_id, f"  ✗ {s_name}: 检测命令无有效返回", step=f"完成 {s_name}")
+                return {"name": s_name, "success": False, "error": "无有效返回"}
             parts = line.split("|")
             ip = parts[1] if len(parts) > 1 else ""
             g = parts[2] if len(parts) > 2 else ""
             y = parts[3] if len(parts) > 3 else ""
-            import re as _re
             g_sent = bool(_re.search(r"google\.com\.hk|google\.cn|google\.com\.tw", g or "", _re.I))
             y_sent = bool(y and "not available in your country" in y.lower())
             hits = (1 if g_sent else 0) + (1 if y_sent else 0)
             if hits == 2:
-                verdict, level, desc = "确认送中", "danger", "Google 跳转 + YouTube 限制均命中"
+                verdict = "确认送中"; level = "danger"
             elif hits == 1:
-                verdict, level, desc = "疑似送中", "warn", "仅一项判据命中，建议复测"
+                verdict = "疑似送中"; level = "warn"
             else:
-                verdict, level, desc = "未送中", "safe", "两项判据均未命中"
-            return {"id": s_id, "name": s_name, "host": s_host, "success": True,
-                    "exit_ip": ip, "google_url": g, "google_sent": g_sent,
-                    "youtube_sent": y_sent, "hits": hits,
-                    "verdict": verdict, "level": level, "desc": desc}
+                verdict = "未送中"; level = "safe"
+            icon = {"danger": "🚫", "warn": "⚠️", "safe": "✅"}[level]
+            append_task_log(
+                task_id,
+                f"  {icon} {s_name}: {verdict} ({hits}/2) | 出口IP={ip} | Google={g or '?'} | YouTube={'受限' if y_sent else '正常'}",
+                step=f"完成 {s_name}"
+            )
+            return {"name": s_name, "success": True, "verdict": verdict, "level": level,
+                    "hits": hits, "exit_ip": ip, "google_url": g, "google_sent": g_sent, "youtube_sent": y_sent}
         except Exception as ex:
             try: runner.close()
             except Exception: pass
-            return {"id": s_id, "name": s_name, "host": s_host, "success": False, "error": str(ex)}
+            append_task_log(task_id, f"  ✗ {s_name}: 失败 - {ex}", step=f"完成 {s_name}")
+            return {"name": s_name, "success": False, "error": str(ex)}
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        results = list(ex.map(run_single, targets))
-    return jsonify({"success": True, "results": results})
+    def worker():
+        append_task_log(task_id, f"送中检测开始，共 {len(targets)} 台（双判据：Google跳转 + YouTube地区限制）", step="初始化", progress=5)
+        try:
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                results = list(ex.map(run_single, targets))
+            ok = sum(1 for r in results if r.get("success"))
+            sent = sum(1 for r in results if r.get("success") and r.get("hits", 0) >= 1)
+            append_task_log(task_id,
+                f"=== 检测完成：{ok}/{len(targets)} 台成功，其中 {sent} 台判定送中/疑似 ===",
+                step="完成", progress=100)
+            finish_task(task_id, success=True)
+        except Exception as ex:
+            append_task_log(task_id, f"任务异常：{ex}", step="异常")
+            finish_task(task_id, success=False, error=str(ex))
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id, "count": len(targets)})
 
 
 @app.route('/api/server/exec_cmd', methods=['POST'])
