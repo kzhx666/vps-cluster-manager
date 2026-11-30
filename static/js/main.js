@@ -359,7 +359,7 @@ function renderServers() {
     let szHtml = '';
     if (s.sz_status) {
       const z = s.sz_status;
-      const tip = `送中检测 ${z.checked_at || ''}｜出口IP ${z.exit_ip || '-'}${'｜Google ' + (z.google_url || '-') if z.google_url else ''}`;
+      const tip = `送中检测 ${z.checked_at || ''}｜出口IP ${z.exit_ip || '-'}${z.google_url ? '｜Google ' + z.google_url : ''}`;
       const lv = z.level || 'safe';
       const label = lv === 'danger' ? '🎯 送中' : (lv === 'warn' ? '🎯 疑似送中' : '🎯 未送中');
       const bcls = lv === 'danger' ? 'badge-danger' : (lv === 'warn' ? 'badge-warning' : 'badge-success');
