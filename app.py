@@ -2962,6 +2962,71 @@ def reorder_servers():
 
     return jsonify({"success": True, "message": "VPS 排序已更新保存"})
 
+@app.route('/api/warp_deploy', methods=['POST'])
+def api_warp_deploy():
+    """一键给送中节点装全局 WARP（方案A：含 tailscale 防冲突策略路由 + 开机自启）。"""
+    data = request.get_json() or {}
+    server_ids = data.get("server_ids")
+    cfg = load_config()
+    servers = cfg.get("servers", [])
+    if server_ids and len(server_ids) > 0:
+        str_sids = [str(x) for x in server_ids]
+        targets = [s for s in servers if str(s.get("id")) in str_sids]
+    else:
+        targets = servers
+    if not targets:
+        return jsonify({"success": False, "message": "未找到任何目标 VPS"}), 400
+
+    task_id = create_task("warp_deploy", "", f"安装WARP ({len(targets)} 台)")
+    remote = "set -u\nWARP_CONF=/etc/wireguard/warp.conf\nPUB=\"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=\"\nEP=\"162.159.192.1\"; EPPORT=2408\nV4=$(curl -4 -s -m 8 ifconfig.me 2>/dev/null)\n[ -z \"$V4\" ] && V4=$(ip -4 addr show dev \"$(ip route | awk '/default/{print $5;exit}')\" | awk '/inet /{print $2}' | cut -d/ -f1)\n\n# --- 1. \u5e42\u7b49\u51c6\u5907 warp.conf ---\nif [ -f \"$WARP_CONF\" ] && wg show warp >/dev/null 2>&1; then\n  echo \"STEP1: \u5df2\u6709\u8fd0\u884c\u4e2d\u7684 WARP\uff0c\u590d\u7528\u914d\u7f6e\"\nelif [ -f \"$WARP_CONF\" ]; then\n  echo \"STEP1: \u5df2\u6709 warp.conf \u4f46\u672a\u8fd0\u884c\uff0c\u76f4\u63a5\u542f\u52a8\"\nelse\n  echo \"STEP1: \u5168\u65b0\u5b89\u88c5\uff0c\u6ce8\u518c WARP \u51ed\u636e\"\n  mkdir -p /etc/wireguard\n  if command -v wgcf >/dev/null 2>&1; then\n    cd /etc/wireguard\n    wgcf register --accept-tos >/dev/null 2>&1 || true\n    wgcf generate >/dev/null 2>&1 || true\n    [ -f wgcf-profile.conf ] && cp wgcf-profile.conf \"$WARP_CONF\"\n  fi\n  if [ ! -s \"$WARP_CONF\" ]; then\n    KEY=$(openssl genpkey -algorithm X25519 -outform DER 2>/dev/null | tail -c 32 | base64 2>/dev/null)\n    PUBK=$(echo -n \"$KEY\" | base64 -d 2>/dev/null | openssl pkey -inform DER -pubout -outform DER 2>/dev/null | tail -c 32 | base64 2>/dev/null)\n    REG=$(curl -s -X POST -H 'Content-Type: application/json' -H 'User-Agent: okhttp/3.12.1' -d \"{\\\"key\\\":\\\"${PUBK}\\\",\\\"install_id\\\":\\\"\\\",\\\"fcm_token\\\":\\\"\\\",\\\"tos\\\":\\\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\\\",\\\"model\\\":\\\"PC\\\",\\\"locale\\\":\\\"en_US\\\"}\" https://api.cloudflareclient.com/v0a884/reg 2>/dev/null)\n    A=$(echo \"$REG\" | jq -r '.result.config.interface.addresses.v4 // \"172.16.0.2\"' 2>/dev/null)\n    AAAA=$(echo \"$REG\" | jq -r '.result.config.interface.addresses.v6 // empty' 2>/dev/null)\n    [ \"$AAAA\" = \"null\" ] && AAAA=\"\"\n    printf '[Interface]\\nPrivateKey = %s\\nAddress = %s/32\\n' \"$KEY\" \"$A\" > \"$WARP_CONF\"\n    [ -n \"$AAAA\" ] && printf 'Address = %s/128\\n' \"$AAAA\" >> \"$WARP_CONF\"\n    printf 'DNS = 1.1.1.1,8.8.8.8\\nMTU = 1420\\n[Peer]\\nPublicKey = %s\\nAllowedIPs = 0.0.0.0/0\\nEndpoint = %s:%s\\nPersistentKeepalive = 25\\n' \"$PUB\" \"$EP\" \"$EPPORT\" >> \"$WARP_CONF\"\n  fi\nfi\n[ -s \"$WARP_CONF\" ] || { echo \"FAIL: warp.conf \u672a\u751f\u6210\"; exit 1; }\n\n# \u9632\u5931\u8054: \u539f\u751fIP\u6bb5\u8d70 main\nif ! grep -q \"PostUp.*lookup main\" \"$WARP_CONF\"; then\n  sed -i \"/^\\[Interface\\]/a PostUp = ip -4 rule add from ${V4} lookup main\\nPostDown = ip -4 rule delete from ${V4} lookup main\" \"$WARP_CONF\"\nfi\n\n# --- 2. \u542f\u52a8 WARP ---\nif ! wg show warp >/dev/null 2>&1; then\n  wg-quick down warp >/dev/null 2>&1 || true\n  wg-quick up warp 2>&1 | tail -3\nfi\nsleep 2\nwg show warp >/dev/null 2>&1 || { echo \"FAIL: WARP \u542f\u52a8\u5931\u8d25\"; exit 1; }\n\n# --- 3. \u65b9\u6848A: tailnet \u9632\u51b2\u7a81 ---\nip rule show | grep -q \"to 100.64.0.0/10 lookup 52\" || ip rule add to 100.64.0.0/10 lookup 52\nip -6 rule show | grep -q \"to fd7a:115c:a1e0::/48 lookup 52\" || ip -6 rule add to fd7a:115c:a1e0::/48 lookup 52 2>/dev/null || true\nfor net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do\n  ip rule show | grep -q \"to $net lookup main priority 5000\" || ip rule add to $net lookup main priority 5000\ndone\nsysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1\nsysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1\n\n# --- 4. \u5f00\u673a\u81ea\u542f ---\nif command -v systemctl >/dev/null 2>&1; then\n  cat > /etc/systemd/system/tailscale-warp-coexist.service <<'UNIT'\n[Unit]\nDescription=Tailscale+WARP policy routing coexistence\nAfter=tailscaled.service wg-quick@warp.service\nWants=tailscaled.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/bash -c 'ip rule show | grep -q \"to 100.64.0.0/10 lookup 52\" || ip rule add to 100.64.0.0/10 lookup 52; for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do ip rule show | grep -q \"to $net lookup main priority 5000\" || ip rule add to $net lookup main priority 5000; done; sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1'\n[Install]\nWantedBy=multi-user.target\nUNIT\n  systemctl daemon-reload >/dev/null 2>&1\n  systemctl enable tailscale-warp-coexist.service >/dev/null 2>&1\n  systemctl enable wg-quick@warp.service >/dev/null 2>&1\nfi\n\n# --- 5. \u9a8c\u8bc1 ---\nNEWIP=$(curl -4 -s -m 10 https://api.ipify.org 2>/dev/null)\nTRACE=$(curl -s -m 10 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep '^warp=' | head -1)\nRULE=$(ip rule show | grep -c \"to 100.64.0.0/10 lookup 52\")\necho \"RESULT|WARP_IP=${NEWIP}|TRACE=${TRACE}|TAIL_RULE=${RULE}\"\n"
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_single(srv):
+        s_name = srv.get("name") or srv.get("host")
+        s_host = srv.get("host")
+        s_port = srv.get("port", 22)
+        user = srv.get("user", "root")
+        pwd = srv.get("password")
+        key = srv.get("private_key")
+        runner = SSHRunner(s_host, s_port, user, pwd, key, timeout=15)
+        append_task_log(task_id, f"▶ 开始给 {s_name} ({s_host}) 安装 WARP ...", step=f"安装 {s_name}")
+        try:
+            runner.connect()
+            code, out = runner.run_cmd(remote, timeout=180)
+            runner.close()
+            clean = strip_ansi(out)
+            result_line = ""
+            for ln in clean.splitlines():
+                if "RESULT|" in ln:
+                    result_line = ln.strip(); break
+            if not result_line:
+                append_task_log(task_id, f"  ✗ {s_name}: 安装无有效结果 | 输出: {clean[-300:]}", step=f"完成 {s_name}")
+                return {"name": s_name, "success": False, "error": "无有效结果"}
+            append_task_log(task_id, f"  ✓ {s_name}: {result_line}", step=f"完成 {s_name}")
+            return {"name": s_name, "success": True, "result": result_line}
+        except Exception as ex:
+            try: runner.close()
+            except Exception: pass
+            append_task_log(task_id, f"  ✗ {s_name}: 失败 - {ex}", step=f"完成 {s_name}")
+            return {"name": s_name, "success": False, "error": str(ex)}
+
+    def worker():
+        append_task_log(task_id, f"开始批量安装 WARP（方案A：全局WARP + tailnet防冲突 + 开机自启），共 {len(targets)} 台", step="初始化", progress=5)
+        try:
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                results = list(ex.map(run_single, targets))
+            ok = sum(1 for r in results if r.get("success"))
+            append_task_log(task_id, f"=== 完成：{ok}/{len(targets)} 台安装成功 ===", step="完成", progress=100)
+            finish_task(task_id, success=True)
+        except Exception as ex:
+            append_task_log(task_id, f"任务异常：{ex}", step="异常")
+            finish_task(task_id, success=False, error=str(ex))
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id, "count": len(targets)})
+
+
 @app.route('/api/sendzhong_check', methods=['POST'])
 def api_sendzhong_check():
     """送中检测：立即创建任务返回，后台 SSH 实测各 VPS 出口，日志写入任务控制台。"""
