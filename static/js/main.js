@@ -363,7 +363,7 @@ function renderServers() {
       const lv = z.level || 'safe';
       const label = lv === 'danger' ? '🎯 送中' : (lv === 'warn' ? '🎯 疑似送中' : '🎯 未送中');
       const bcls = lv === 'danger' ? 'badge-danger' : (lv === 'warn' ? 'badge-warning' : 'badge-success');
-      szHtml = `<span class="badge ${bcls}" title="${escapeHtml(tip)}">${label} ${z.hits != null ? '(' + z.hits + '/2)' : ''}</span>`;
+      szHtml = `<span class="badge ${bcls}" title="${escapeHtml(tip)}">${label} ${z.hits != null ? '(' + z.hits + '/' + (z.total||4) + ')' : ''}</span>`;
     }
     const osHtml = s.os_info ? `<span class="badge badge-info">${s.os_info}</span>` : '';
 
@@ -2569,7 +2569,7 @@ function renderSendzhongResults(results){
     return `<div class="sz-card ${r.level}">
       <div class="sz-head">
         <div><span class="sz-name">${escHtml(r.name)}</span> <span class="sz-host">${escHtml(r.host)}</span></div>
-        <span class="sz-badge ${r.level}">${icons[r.level]||''} ${escHtml(r.verdict)} (${r.hits}/2)</span>
+        <span class="sz-badge ${r.level}">${icons[r.level]||''} ${escHtml(r.verdict)} (${r.hits}/${r.total||4})</span>
       </div>
       <div class="sz-meta">
         出口IP：<b>${escHtml(r.exit_ip||'?')}</b><br>
