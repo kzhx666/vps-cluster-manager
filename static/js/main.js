@@ -346,6 +346,15 @@ function renderServers() {
 
     // Latency badge
     const latencyHtml = s.latency_ms ? `<span class="badge badge-info">${s.latency_ms}ms</span>` : '';
+    // 国内探活徽章
+    let cnHtml = '';
+    if (s.cn_status) {
+      const c = s.cn_status;
+      const tip = `国内探活 ${c.checked_at || ''}｜ICMP ${c.ping_ms || '-'}ms${c.err ? '｜' + c.err : ''}`;
+      cnHtml = c.tcp_ok
+        ? `<span class="badge badge-success" title="${escapeHtml(tip)}">🇨🇳 可达 ${c.tcp_ms}ms</span>`
+        : `<span class="badge badge-danger" title="${escapeHtml(tip)}">🇨🇳 不可达</span>`;
+    }
     const osHtml = s.os_info ? `<span class="badge badge-info">${s.os_info}</span>` : '';
 
     // Unlock summary
@@ -395,6 +404,7 @@ function renderServers() {
             ${statusText}
           </span>
           ${latencyHtml}
+          ${cnHtml}
         </div>
       </div>
 
@@ -438,6 +448,9 @@ function renderServers() {
         </button>
         <button class="btn btn-sm btn-secondary" onclick="checkEnvServer('${s.id}')" title="测试 SSH 连通性、系统环境与往返延迟 (控制台查看日志)">
           🔍 测环境
+        </button>
+        <button class="btn btn-sm btn-secondary" onclick="cnCheckServer('${s.id}')" title="从国内探针（阿里云成都）发起到该节点的 TCP/ICMP 探测，判断是否被墙">
+          🇨🇳 国内探活
         </button>
         <button class="btn btn-sm btn-secondary" onclick="inspectSingleServer('${s.id}')" title="检查核心服务运行状态与延迟 (控制台查看日志)">
           🩺 巡检
@@ -2493,3 +2506,86 @@ window.submitChangePassword = submitChangePassword;
   };
 })();
 
+
+
+// ===== 国内探活 =====
+async function cnCheckServer(serverId) {
+  try {
+    const res = await fetch(`/api/cn_check/${serverId}`, { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showToast(data.message || '已发起国内探活', 'info');
+      if (data.task_id) openTerminal(data.task_id, '国内探活（阿里云成都 → 各节点）');
+    } else {
+      showToast(data.message || '发起失败', 'error');
+    }
+  } catch (e) {
+    showToast('请求失败: ' + e.message, 'error');
+  }
+}
+
+async function cnCheckAll() {
+  try {
+    const res = await fetch('/api/cn_check_all', { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showToast(data.message || '已发起批量国内探活', 'info');
+      if (data.task_id) openTerminal(data.task_id, '国内探活（阿里云成都 → 各节点）');
+    } else {
+      showToast(data.message || '发起失败', 'error');
+    }
+  } catch (e) {
+    showToast('请求失败: ' + e.message, 'error');
+  }
+}
+
+
+// ===== 送中检测 =====
+function openSendzhongModal(){
+  if(typeof openModal==='function'){ openModal('modal-sendzhong'); }
+  else { document.getElementById('modal-sendzhong').style.display='flex'; }
+}
+function renderSendzhongResults(results){
+  const box=document.getElementById('sz-results');
+  if(!box) return;
+  if(!results || !results.length){ box.innerHTML='<div style="color:#8d97ad;font-size:13px;">无结果</div>'; return; }
+  box.innerHTML=results.map(r=>{
+    if(!r.success){
+      return `<div class="sz-card"><div class="sz-head"><span class="sz-name">${escHtml(r.name||'')}</span><span class="sz-badge" style="color:#f87171;background:rgba(239,68,68,.12)">失败</span></div><div class="sz-meta">${escHtml(r.error||'未知错误')}</div></div>`;
+    }
+    const icons={safe:'✅',warn:'⚠️',danger:'🚫'};
+    return `<div class="sz-card ${r.level}">
+      <div class="sz-head">
+        <div><span class="sz-name">${escHtml(r.name)}</span> <span class="sz-host">${escHtml(r.host)}</span></div>
+        <span class="sz-badge ${r.level}">${icons[r.level]||''} ${escHtml(r.verdict)} (${r.hits}/2)</span>
+      </div>
+      <div class="sz-meta">
+        出口IP：<b>${escHtml(r.exit_ip||'?')}</b><br>
+        🌐 Google：<b>${escHtml(r.google_url||'?')}</b> ${r.google_sent?'<span style="color:#f87171">← 送中</span>':''}<br>
+        ▶️ YouTube：${r.youtube_sent?'<span style="color:#f87171">提示 Premium 地区不可用 ← 送中</span>':'<span style="color:#4ade80">正常</span>'}
+      </div>
+    </div>`;
+  }).join('');
+}
+function escHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function runSendzhongCheck(all){
+  const btn=document.getElementById('btn-sz-run');
+  const st=document.getElementById('sz-status');
+  const ids=(typeof getSelectedIds==='function')?getSelectedIds():[];
+  if(!all && (!ids || ids.length===0)){ if(st) st.innerHTML='<span style="color:#fbbf24">请先勾选服务器，或点「检测全部」</span>'; return; }
+  if(btn){ btn.disabled=true; btn.innerHTML='<span class="sz-spin"></span>检测中…'; }
+  if(st) st.textContent='正在通过 SSH 实测，约需 10-30 秒…';
+  const box=document.getElementById('sz-results');
+  if(box) box.innerHTML='<div style="color:#8d97ad;font-size:13px;"><span class="sz-spin"></span>检测中，请稍候…</div>';
+  try{
+    const res=await fetch('/api/sendzhong_check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_ids: all?[]:ids})});
+    const d=await res.json();
+    if(!d.success){ if(st) st.textContent=d.message||'检测失败'; return; }
+    renderSendzhongResults(d.results);
+    if(st) st.textContent='检测完成';
+  }catch(e){
+    if(st) st.textContent='请求失败：'+e;
+  }finally{
+    if(btn){ btn.disabled=false; btn.textContent='🚀 检测选中服务器'; }
+  }
+}

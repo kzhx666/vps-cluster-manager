@@ -111,7 +111,13 @@ DEFAULT_CONFIG = {
         "install_script_url": "https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh",
         "concurrency": 5,
         "auto_inspect": False,
-        "auto_inspect_interval": 60
+        "auto_inspect_interval": 60,
+        "cn_probe_enabled": True,
+        "cn_probe_host": "100.113.225.66",
+        "cn_probe_port": 22,
+        "cn_probe_user": "root",
+        "cn_probe_password": "",
+        "cn_probe_private_key": ""
     },
     "servers": []
 }
@@ -1535,6 +1541,72 @@ def test_push_target():
     except Exception as e:
         return jsonify({"success": False, "message": f"无法连通目标管理面板: {str(e)}"})
 
+
+# ------------------------------------------------------------------------------
+# 国内探活：从一台国内机器（默认阿里云成都）发起到各节点的 TCP/ICMP 探测
+# ------------------------------------------------------------------------------
+CN_PROBE_SCRIPT = r"""
+import socket, subprocess, json, sys, time, re
+targets = json.load(open(sys.argv[1]))
+out = []
+for t in targets:
+    ip = t.get("host"); port = int(t.get("port") or 22)
+    res = {"host": ip, "port": port, "tcp_ok": False, "ms": None, "ping_ms": None, "err": ""}
+    s = socket.socket(); s.settimeout(5); st = time.time()
+    try:
+        s.connect((ip, port)); res["tcp_ok"] = True; res["ms"] = round((time.time()-st)*1000, 1)
+    except Exception as e:
+        res["err"] = type(e).__name__
+    finally:
+        s.close()
+    try:
+        p = subprocess.run(["ping", "-c", "3", "-W", "2", ip], capture_output=True, text=True, timeout=14)
+        m = re.search(r"= [\d.]+/([\d.]+)/", p.stdout)
+        if m: res["ping_ms"] = float(m.group(1))
+    except Exception:
+        pass
+    out.append(res)
+print("CNPROBE_JSON:" + json.dumps(out))
+"""
+
+def cn_probe_run(targets):
+    """targets: [{'host':..,'port':..}] -> 探测结果列表；失败抛异常"""
+    cfg = load_config()
+    g = cfg.get("global", {})
+    if not g.get("cn_probe_enabled", True):
+        raise Exception("国内探活未启用")
+    host = g.get("cn_probe_host") or ""
+    if not host:
+        raise Exception("未配置国内探针主机")
+    import base64 as _b64
+    payload = _b64.b64encode(json.dumps(targets).encode()).decode()
+    script_b64 = _b64.b64encode(CN_PROBE_SCRIPT.encode()).decode()
+    runner = SSHRunner(host, g.get("cn_probe_port", 22), g.get("cn_probe_user", "root"),
+                       g.get("cn_probe_password", ""), g.get("cn_probe_private_key", ""), timeout=12)
+    try:
+        runner.connect()
+        cmd = (f"echo {script_b64} | base64 -d > /tmp/cnprobe.py && "
+               f"echo {payload} | base64 -d > /tmp/cnprobe.json && "
+               f"python3 /tmp/cnprobe.py /tmp/cnprobe.json")
+        code, out = runner.run_cmd(cmd, timeout=90)
+        line = next((l for l in out.splitlines() if l.startswith("CNPROBE_JSON:")), None)
+        if not line:
+            raise Exception(f"探针未返回结果: {out[-160:]}")
+        return json.loads(line[len("CNPROBE_JSON:"):])
+    finally:
+        runner.close()
+
+def cn_probe_one(server):
+    host = server.get("host"); port = server.get("port", 22)
+    r = cn_probe_run([{"host": host, "port": port}])[0]
+    return {
+        "tcp_ok": bool(r.get("tcp_ok")),
+        "tcp_ms": r.get("ms"),
+        "ping_ms": r.get("ping_ms"),
+        "err": r.get("err", ""),
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
 # ------------------------------------------------------------------------------
 # Routes: Server Management
 # ------------------------------------------------------------------------------
@@ -1799,6 +1871,75 @@ def check_env(server_id):
     t = threading.Thread(target=worker, daemon=True)
     t.start()
     return jsonify({"success": True, "task_id": task_id, "message": f"已对 [{sname}] 启动环境检测任务"})
+
+
+@app.route('/api/cn_check/<server_id>', methods=['POST'])
+def cn_check(server_id):
+    cfg = load_config()
+    server = next((x for x in cfg.get("servers", []) if str(x.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    sname = server.get("name") or server.get("host")
+    task_id = create_task("cn_check", server_id, f"国内探活: {sname}")
+    append_task_log(task_id, f"从国内探针发起到 [{sname}] {server.get('host')}:{server.get('port', 22)} 的探测...", step="发起探测", progress=20)
+
+    def worker():
+        try:
+            r = cn_probe_one(server)
+            with config_lock:
+                cur = load_config()
+                for x in cur.get("servers", []):
+                    if str(x.get("id")) == str(server_id):
+                        x["cn_status"] = r
+                        break
+                save_config_unlocked(cur)
+            if r["tcp_ok"]:
+                append_task_log(task_id, f"[OK] 国内可达：TCP {r['tcp_ms']}ms / ICMP {r['ping_ms'] or '-'}ms", step="完成", progress=100)
+                finish_task(task_id, success=True)
+            else:
+                append_task_log(task_id, f"[ERR] 国内不可达（{r['err']}）—— 该 IP 大概率已被墙", step="完成", progress=100)
+                finish_task(task_id, success=False, error=r["err"])
+        except Exception as e:
+            append_task_log(task_id, f"[ERR] 探测失败: {e}", step="异常", progress=100)
+            finish_task(task_id, success=False, error=str(e))
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id, "message": f"已对 [{sname}] 发起国内探活"})
+
+@app.route('/api/cn_check_all', methods=['POST'])
+def cn_check_all():
+    cfg = load_config()
+    servers = cfg.get("servers", [])
+    task_id = create_task("cn_check_all", "", f"国内探活: 全部 {len(servers)} 台")
+    append_task_log(task_id, f"开始批量国内探活，共 {len(servers)} 台...", step="发起探测", progress=5)
+
+    def worker():
+        ok = bad = fail = 0
+        for i, srv in enumerate(servers):
+            name = srv.get("name") or srv.get("host")
+            try:
+                r = cn_probe_one(srv)
+                with config_lock:
+                    cur = load_config()
+                    for x in cur.get("servers", []):
+                        if str(x.get("id")) == str(srv.get("id")):
+                            x["cn_status"] = r
+                            break
+                    save_config_unlocked(cur)
+                if r["tcp_ok"]:
+                    ok += 1
+                    append_task_log(task_id, f"[OK] {name} 可达 {r['tcp_ms']}ms", progress=int((i+1)/len(servers)*100))
+                else:
+                    bad += 1
+                    append_task_log(task_id, f"[WARN] {name} 国内不可达 ({r['err']})", progress=int((i+1)/len(servers)*100))
+            except Exception as e:
+                fail += 1
+                append_task_log(task_id, f"[ERR] {name} 探测异常: {e}", progress=int((i+1)/len(servers)*100))
+        append_task_log(task_id, f"完成：可达 {ok} 台 / 不可达 {bad} 台 / 异常 {fail} 台", step="完成", progress=100)
+        finish_task(task_id, success=True)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id, "message": f"已发起 {len(servers)} 台批量国内探活"})
 
 @app.route('/api/deploy/<server_id>', methods=['POST'])
 def deploy_server(server_id):
@@ -2813,6 +2954,79 @@ def reorder_servers():
         save_config_unlocked(cfg)
 
     return jsonify({"success": True, "message": "VPS 排序已更新保存"})
+
+@app.route('/api/sendzhong_check', methods=['POST'])
+def api_sendzhong_check():
+    """在指定 VPS 上执行送中检测：Google 跳转 + YouTube Premium 地区限制 + 出口 IP。"""
+    data = request.get_json() or {}
+    server_ids = data.get("server_ids")
+    cfg = load_config()
+    servers = cfg.get("servers", [])
+    if server_ids and len(server_ids) > 0:
+        str_sids = [str(x) for x in server_ids]
+        targets = [s for s in servers if str(s.get("id")) in str_sids]
+    else:
+        targets = servers
+    if not targets:
+        return jsonify({"success": False, "message": "未找到任何目标 VPS"}), 400
+
+    # 在目标服务器上执行的检测脚本，用 ||| 分隔字段
+    probe = (
+        "IP=$(curl -s -m 10 https://api.ipify.org 2>/dev/null); "
+        "G=$(curl -sL -m 12 -o /dev/null -w '%{url_effective}' https://www.google.com/ 2>/dev/null); "
+        "Y=$(curl -sL -m 15 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' 'https://www.youtube.com/red?hl=en' 2>/dev/null | grep -io 'not available in your country' | head -1); "
+        "echo \"SENDZHONG|${IP}|${G}|${Y}\""
+    )
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_single(srv):
+        s_id = srv.get("id")
+        s_name = srv.get("name") or srv.get("host")
+        s_host = srv.get("host")
+        s_port = srv.get("port", 22)
+        user = srv.get("user", "root")
+        pwd = srv.get("password")
+        key = srv.get("private_key")
+        runner = SSHRunner(s_host, s_port, user, pwd, key, timeout=12)
+        try:
+            runner.connect()
+            code, out = runner.run_cmd(probe, timeout=45)
+            runner.close()
+            line = ""
+            for ln in out.splitlines():
+                if "SENDZHONG|" in ln:
+                    line = ln.strip(); break
+            if not line:
+                return {"id": s_id, "name": s_name, "host": s_host, "success": False,
+                        "error": "检测命令无有效返回", "raw": strip_ansi(out)[-300:]}
+            parts = line.split("|")
+            ip = parts[1] if len(parts) > 1 else ""
+            g = parts[2] if len(parts) > 2 else ""
+            y = parts[3] if len(parts) > 3 else ""
+            import re as _re
+            g_sent = bool(_re.search(r"google\.com\.hk|google\.cn|google\.com\.tw", g or "", _re.I))
+            y_sent = bool(y and "not available in your country" in y.lower())
+            hits = (1 if g_sent else 0) + (1 if y_sent else 0)
+            if hits == 2:
+                verdict, level, desc = "确认送中", "danger", "Google 跳转 + YouTube 限制均命中"
+            elif hits == 1:
+                verdict, level, desc = "疑似送中", "warn", "仅一项判据命中，建议复测"
+            else:
+                verdict, level, desc = "未送中", "safe", "两项判据均未命中"
+            return {"id": s_id, "name": s_name, "host": s_host, "success": True,
+                    "exit_ip": ip, "google_url": g, "google_sent": g_sent,
+                    "youtube_sent": y_sent, "hits": hits,
+                    "verdict": verdict, "level": level, "desc": desc}
+        except Exception as ex:
+            try: runner.close()
+            except Exception: pass
+            return {"id": s_id, "name": s_name, "host": s_host, "success": False, "error": str(ex)}
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(run_single, targets))
+    return jsonify({"success": True, "results": results})
+
 
 @app.route('/api/server/exec_cmd', methods=['POST'])
 def exec_custom_cmd():
