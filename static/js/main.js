@@ -355,6 +355,16 @@ function renderServers() {
         ? `<span class="badge badge-success" title="${escapeHtml(tip)}">🇨🇳 可达 ${c.tcp_ms}ms</span>`
         : `<span class="badge badge-danger" title="${escapeHtml(tip)}">🇨🇳 不可达</span>`;
     }
+    // 送中检测徽章
+    let szHtml = '';
+    if (s.sz_status) {
+      const z = s.sz_status;
+      const tip = `送中检测 ${z.checked_at || ''}｜出口IP ${z.exit_ip || '-'}${'｜Google ' + (z.google_url || '-') if z.google_url else ''}`;
+      const lv = z.level || 'safe';
+      const label = lv === 'danger' ? '🎯 送中' : (lv === 'warn' ? '🎯 疑似送中' : '🎯 未送中');
+      const bcls = lv === 'danger' ? 'badge-danger' : (lv === 'warn' ? 'badge-warning' : 'badge-success');
+      szHtml = `<span class="badge ${bcls}" title="${escapeHtml(tip)}">${label} ${z.hits != null ? '(' + z.hits + '/2)' : ''}</span>`;
+    }
     const osHtml = s.os_info ? `<span class="badge badge-info">${s.os_info}</span>` : '';
 
     // Unlock summary
@@ -405,6 +415,7 @@ function renderServers() {
           </span>
           ${latencyHtml}
           ${cnHtml}
+          ${szHtml}
         </div>
       </div>
 
@@ -2524,9 +2535,10 @@ async function cnCheckServer(serverId) {
   }
 }
 
-async function cnCheckAll() {
+async function cnCheckAll(serverIds) {
   try {
-    const res = await fetch('/api/cn_check_all', { method: 'POST' });
+    const body = (serverIds && serverIds.length) ? { server_ids: serverIds } : {};
+    const res = await fetch('/api/cn_check_all', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
     if (data.success) {
       showToast(data.message || '已发起批量国内探活', 'info');

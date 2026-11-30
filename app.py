@@ -1908,10 +1908,17 @@ def cn_check(server_id):
 
 @app.route('/api/cn_check_all', methods=['POST'])
 def cn_check_all():
+    data = request.get_json(silent=True) or {}
+    req_sids = [str(x) for x in (data.get("server_ids") or [])]
     cfg = load_config()
     servers = cfg.get("servers", [])
-    task_id = create_task("cn_check_all", "", f"国内探活: 全部 {len(servers)} 台")
-    append_task_log(task_id, f"开始批量国内探活，共 {len(servers)} 台...", step="发起探测", progress=5)
+    if req_sids:
+        servers = [s for s in servers if str(s.get("id")) in req_sids]
+    if not servers:
+        return jsonify({"success": False, "message": "当前没有选定任何 VPS"}), 400
+    scope = f"选中 {len(servers)} 台" if req_sids else f"全部 {len(servers)} 台"
+    task_id = create_task("cn_check_all", "", f"国内探活: {scope}")
+    append_task_log(task_id, f"开始批量国内探活（{scope}）...", step="发起探测", progress=5)
 
     def worker():
         ok = bad = fail = 0
@@ -1939,7 +1946,7 @@ def cn_check_all():
         finish_task(task_id, success=True)
 
     threading.Thread(target=worker, daemon=True).start()
-    return jsonify({"success": True, "task_id": task_id, "message": f"已发起 {len(servers)} 台批量国内探活"})
+    return jsonify({"success": True, "task_id": task_id, "message": f"已发起批量国内探活（{scope}）"})
 
 @app.route('/api/deploy/<server_id>', methods=['POST'])
 def deploy_server(server_id):
@@ -3021,6 +3028,23 @@ def api_sendzhong_check():
                 f"  {icon} {s_name}: {verdict} ({hits}/2) | 出口IP={ip} | Google={g or '?'} | YouTube={'受限' if y_sent else '正常'}",
                 step=f"完成 {s_name}"
             )
+            # 持久化到卡片：写入对应服务器的 sz_status 字段
+            sz_status = {
+                "verdict": verdict, "level": level, "hits": hits,
+                "exit_ip": ip, "google_url": g, "google_sent": g_sent,
+                "youtube_sent": y_sent, "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            }
+            srv_id = srv.get("id")
+            try:
+                with config_lock:
+                    cur = load_config()
+                    for x in cur.get("servers", []):
+                        if str(x.get("id")) == str(srv_id):
+                            x["sz_status"] = sz_status
+                            break
+                    save_config_unlocked(cur)
+            except Exception as ce:
+                append_task_log(task_id, f"  (卡片状态写入失败: {ce})", step=f"完成 {s_name}")
             return {"name": s_name, "success": True, "verdict": verdict, "level": level,
                     "hits": hits, "exit_ip": ip, "google_url": g, "google_sent": g_sent, "youtube_sent": y_sent}
         except Exception as ex:
