@@ -3108,20 +3108,7 @@ def api_sendzhong_check():
 
     # 送中判定统一走 IPv4：Google 的地区判定以 IPv4 出口为准，且节点出站多为 IPv4；
     # 用 redirect_url 不跟随跳转（跟随会丢失 hkredirect 特征），四判据交叉验证避免漏判/错判。
-    # 智能探测：装了 WARP 分流(sing-box warp-out)就绑 warp 接口测——反映用户实际访问
-    # Google/YouTube 的出口；否则走系统默认。返回值多带 MODE 字段标明探测路径。
-    probe = (
-        "CURL='curl -4 -s'; MODE=native; "
-        "if ip link show warp >/dev/null 2>&1 && "
-        "grep -q '\"tag\": \"warp-out\"' /etc/sing-box/config.json 2>/dev/null; then "
-        "  CURL='curl -4 -s --interface warp'; MODE=split; fi; "
-        "IP=$($CURL -m 10 https://api.ipify.org 2>/dev/null); "
-        "G=$($CURL -m 12 -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
-        "GM=$($CURL -m 12 -A 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15' -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
-        "NB=$($CURL -L -m 15 -o /dev/null -w '%{url_effective}' https://notebooklm.google.com/ 2>/dev/null); "
-        "Y=$($CURL -L -m 15 'https://www.youtube.com/red?hl=en' 2>/dev/null | grep -io 'not available in your country' | head -1); "
-        "echo \"SENDZHONG|${IP}|${G}|${GM}|${NB}|${Y}|${MODE}\""
-    )
+    probe = 'echo IyEvdXNyL2Jpbi9lbnYgYmFzaAojIOmAgeS4reWPjOWHuuWPo+aOoua1i++8muacrOacuuWOn+eUnyArIFdBUlDvvIjoo4XkuobliIbmtYHmiY3mtYt3YXJw77yJCiMg6L6T5Ye6OiBOQVRJVkV8aXB8Z3xnbXxuYnx5ICDlkowgIFdBUlB8aXB8Z3xnbXxuYnx5ClAoKXsKICBUPSIkMSI7IHNoaWZ0CiAgSVA9JCgiJEAiIC1tIDEwIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCkKICBHPSQoIiRAIiAtbSAxMiAtbyAvZGV2L251bGwgLXcgJyV7cmVkaXJlY3RfdXJsfScgaHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgR009JCgiJEAiIC1tIDEyIC1BICdNb3ppbGxhLzUuMCAoaVBob25lOyBDUFUgaVBob25lIE9TIDE4XzAgbGlrZSBNYWMgT1MgWCkgQXBwbGVXZWJLaXQvNjA1LjEuMTUnIC1vIC9kZXYvbnVsbCAtdyAnJXtyZWRpcmVjdF91cmx9JyBodHRwczovL3d3dy5nb29nbGUuY29tLyAyPi9kZXYvbnVsbCkKICBOQj0kKCIkQCIgLUwgLW0gMTUgLW8gL2Rldi9udWxsIC13ICcle3VybF9lZmZlY3RpdmV9JyBodHRwczovL25vdGVib29rbG0uZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgWT0kKCIkQCIgLUwgLW0gMTUgJ2h0dHBzOi8vd3d3LnlvdXR1YmUuY29tL3JlZD9obD1lbicgMj4vZGV2L251bGwgfCBncmVwIC1pbyAnbm90IGF2YWlsYWJsZSBpbiB5b3VyIGNvdW50cnknIHwgaGVhZCAtMSkKICBlY2hvICIke1R9fCR7SVB9fCR7R318JHtHTX18JHtOQn18JHtZfSIKfQpQIE5BVElWRSBjdXJsIC00IC1zCmlmIGlwIGxpbmsgc2hvdyB3YXJwID4vZGV2L251bGwgMj4mMSAmJiBncmVwIC1xICcidGFnIjogIndhcnAtb3V0IicgL2V0Yy9zaW5nLWJveC9jb25maWcuanNvbiAyPi9kZXYvbnVsbDsgdGhlbgogIFAgV0FSUCBjdXJsIC00IC1zIC0taW50ZXJmYWNlIHdhcnAKZmkK | base64 -d | bash'
 
     import re as _re
     from concurrent.futures import ThreadPoolExecutor
@@ -3137,52 +3124,58 @@ def api_sendzhong_check():
         append_task_log(task_id, f"▶ 开始检测 {s_name} ({s_host}) ...", step=f"检测 {s_name}")
         try:
             runner.connect()
-            code, out = runner.run_cmd(probe, timeout=45)
+            code, out = runner.run_cmd(probe, timeout=150)
             runner.close()
-            line = ""
+            native_line = ""; warp_line = ""
             for ln in out.splitlines():
-                if "SENDZHONG|" in ln:
-                    line = ln.strip(); break
-            if not line:
+                ln = ln.strip()
+                if ln.startswith("NATIVE|"): native_line = ln
+                elif ln.startswith("WARP|"): warp_line = ln
+            if not native_line:
                 append_task_log(task_id, f"  ✗ {s_name}: 检测命令无有效返回", step=f"完成 {s_name}")
                 return {"name": s_name, "success": False, "error": "无有效返回"}
-            parts = line.split("|")
-            ip = parts[1] if len(parts) > 1 else ""
-            g = parts[2] if len(parts) > 2 else ""
-            gm = parts[3] if len(parts) > 3 else ""
-            nb = parts[4] if len(parts) > 4 else ""
-            y = parts[5] if len(parts) > 5 else ""
-            probe_mode = parts[6] if len(parts) > 6 else "native"
-            # 判据1: Google桌面跳转 .hk + hkredirect
-            g_sent = bool(g and ("google.com.hk" in g or "google.cn" in g or "google.com.tw" in g) and "hkredirect" in g)
-            # 判据2: iPhone UA 跳转 google.cn/m
-            gm_sent = bool(gm and ("google.cn" in gm or "google.com.hk" in gm))
-            # 判据3: notebooklm location=unsupported
-            nb_sent = bool(nb and "location=unsupported" in nb)
-            # 判据4: YouTube Premium 地区不可用
-            y_sent = bool(y and "not available in your country" in y.lower())
-            detail = [("Google跳转", g_sent, g or "-"), ("iPhone跳转", gm_sent, gm or "-"),
-                      ("NotebookLM", nb_sent, nb or "-"), ("YouTube", y_sent, "受限" if y_sent else "正常")]
-            hits = sum(1 for _, h, _ in detail if h)
-            # ≥2 确认送中；1 疑似；0 未送中
-            if hits >= 2:
-                verdict = "确认送中"; level = "danger"
-            elif hits == 1:
-                verdict = "疑似送中"; level = "warn"
-            else:
-                verdict = "未送中"; level = "safe"
-            icon = {"danger": "🚫", "warn": "⚠️", "safe": "✅"}[level]
-            marks = " ".join(f"{n}={'X' if h else 'O'}" for n, h, _ in detail)
-            mode_tag = "分流(WARP)" if probe_mode == "split" else "原生"
-            append_task_log(task_id, f"  {icon} {s_name}: {verdict} ({hits}/4) | 出口IPv4={ip} [{mode_tag}] | {marks}", step=f"完成 {s_name}")
-            for dn, dh, dv in detail:
-                append_task_log(task_id, f"      {'✗' if dh else '✓'} {dn}: {dv[:120]}")
-            # 持久化到卡片：写入对应服务器的 sz_status 字段
+            native_f = native_line.split("|")[1:6]
+            warp_f = warp_line.split("|")[1:6] if warp_line else None
+
+            def judge(fields):
+                ip_, g_, gm_, nb_, y_ = (fields + [""] * 5)[:5]
+                gs = bool(g_ and ("google.com.hk" in g_ or "google.cn" in g_ or "google.com.tw" in g_) and "hkredirect" in g_)
+                gms = bool(gm_ and ("google.cn" in gm_ or "google.com.hk" in gm_))
+                nbs = bool(nb_ and "location=unsupported" in nb_)
+                ys = bool(y_ and "not available in your country" in y_.lower())
+                detail = [("Google跳转", gs, g_ or "-"), ("iPhone跳转", gms, gm_ or "-"),
+                          ("NotebookLM", nbs, nb_ or "-"), ("YouTube", ys, "受限" if ys else "正常")]
+                hits_ = sum(1 for _, h, _ in detail if h)
+                if hits_ >= 2: verdict_, level_ = "确认送中", "danger"
+                elif hits_ == 1: verdict_, level_ = "疑似送中", "warn"
+                else: verdict_, level_ = "未送中", "safe"
+                return {"verdict": verdict_, "level": level_, "hits": hits_, "total": 4,
+                        "exit_ip": ip_, "google_url": g_, "google_sent": gs, "iphone_sent": gms,
+                        "notebooklm_sent": nbs, "youtube_sent": ys,
+                        "detail": [{"name": n, "sent": h, "value": v[:120]} for n, h, v in detail]}
+
+            def fmt(label, r):
+                icon_ = {"danger": "🚫", "warn": "⚠️", "safe": "✅"}[r["level"]]
+                marks_ = " ".join(f"{d['name']}={'X' if d['sent'] else 'O'}" for d in r["detail"])
+                append_task_log(task_id, f"  {icon_} {s_name} [{label}]: {r['verdict']} ({r['hits']}/4) | 出口IPv4={r['exit_ip']} | {marks_}", step=f"完成 {s_name}")
+                for d in r["detail"]:
+                    append_task_log(task_id, f"      {'✗' if d['sent'] else '✓'} {d['name']}: {d['value'][:120]}")
+
+            native = judge(native_f)
+            warp = judge(warp_f) if warp_f and any(warp_f) else None
+            fmt("本机原生IP", native)
+            if warp:
+                fmt("WARP出口", warp)
+            # 卡片主状态：装了分流以 warp 为准（反映用户实际访问出口），否则用原生
+            main_r = warp if warp else native
+            verdict, level, hits, ip = main_r["verdict"], main_r["level"], main_r["hits"], main_r["exit_ip"]
             sz_status = {
                 "verdict": verdict, "level": level, "hits": hits, "total": 4,
-                "exit_ip": ip, "probe_mode": probe_mode, "google_url": g, "google_sent": g_sent,
-                "iphone_sent": gm_sent, "notebooklm_sent": nb_sent, "youtube_sent": y_sent,
-                "detail": [{"name": n, "sent": h, "value": v[:120]} for n, h, v in detail],
+                "exit_ip": ip, "probe_mode": "split" if warp_f else "native",
+                "google_url": main_r["google_url"], "google_sent": main_r["google_sent"],
+                "iphone_sent": main_r["iphone_sent"], "notebooklm_sent": main_r["notebooklm_sent"],
+                "youtube_sent": main_r["youtube_sent"], "detail": main_r["detail"],
+                "native": native, "warp": warp,
                 "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             }
             srv_id = srv.get("id")
@@ -3197,7 +3190,9 @@ def api_sendzhong_check():
             except Exception as ce:
                 append_task_log(task_id, f"  (卡片状态写入失败: {ce})", step=f"完成 {s_name}")
             return {"name": s_name, "success": True, "verdict": verdict, "level": level,
-                    "hits": hits, "exit_ip": ip, "google_url": g, "google_sent": g_sent, "youtube_sent": y_sent}
+                    "hits": hits, "exit_ip": ip,
+                    "native": {"verdict": native["verdict"], "level": native["level"], "hits": native["hits"], "exit_ip": native["exit_ip"]},
+                    "warp": ({"verdict": warp["verdict"], "level": warp["level"], "hits": warp["hits"], "exit_ip": warp["exit_ip"]} if warp else None)}
         except Exception as ex:
             try: runner.close()
             except Exception: pass

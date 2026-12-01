@@ -355,15 +355,22 @@ function renderServers() {
         ? `<span class="badge badge-success" title="${escapeHtml(tip)}">🇨🇳 可达 ${c.tcp_ms}ms</span>`
         : `<span class="badge badge-danger" title="${escapeHtml(tip)}">🇨🇳 不可达</span>`;
     }
-    // 送中检测徽章
+    // 送中检测徽章：本机原生IP + WARP出口（装了分流才显示WARP徽章）
     let szHtml = '';
+    const szBadge = (r, prefix, tipPrefix) => {
+      if (!r) return '';
+      const lv = r.level || 'safe';
+      const label = lv === 'danger' ? '送中' : (lv === 'warn' ? '疑似送中' : '未送中');
+      const bcls = lv === 'danger' ? 'badge-danger' : (lv === 'warn' ? 'badge-warning' : 'badge-success');
+      const tip = `${tipPrefix} ${r.checked_at || ''}｜出口IP ${r.exit_ip || '-'}`;
+      return `<span class="badge ${bcls}" title="${escapeHtml(tip)}">${prefix} ${label} ${r.hits != null ? '(' + r.hits + '/' + (r.total||4) + ')' : ''}</span>`;
+    };
     if (s.sz_status) {
       const z = s.sz_status;
-      const tip = `送中检测 ${z.checked_at || ''}｜出口IP ${z.exit_ip || '-'}${z.google_url ? '｜Google ' + z.google_url : ''}`;
-      const lv = z.level || 'safe';
-      const label = lv === 'danger' ? '🎯 送中' : (lv === 'warn' ? '🎯 疑似送中' : '🎯 未送中');
-      const bcls = lv === 'danger' ? 'badge-danger' : (lv === 'warn' ? 'badge-warning' : 'badge-success');
-      szHtml = `<span class="badge ${bcls}" title="${escapeHtml(tip)}">${label} ${z.hits != null ? '(' + z.hits + '/' + (z.total||4) + ')' : ''}</span>`;
+      // 兼容旧数据：没有 native/warp 字段时用主状态
+      const nativeR = z.native || { level: z.level, hits: z.hits, total: z.total, exit_ip: z.exit_ip, checked_at: z.checked_at };
+      szHtml += szBadge(nativeR, '🏠 本机', '本机原生IP送中检测');
+      if (z.warp) szHtml += szBadge({ ...z.warp, checked_at: z.checked_at }, '🌐 WARP', 'WARP出口送中检测');
     }
     const osHtml = s.os_info ? `<span class="badge badge-info">${s.os_info}</span>` : '';
 
