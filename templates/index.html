@@ -203,7 +203,7 @@
         <div class="selection-right" id="selection-quick-actions" style="display: none;">
           <span class="text-dim text-sm">已选批量操作：</span>
           <button class="btn btn-sm btn-primary" onclick="deploySelectedServers()" title="并发部署已选主机">🚀 部署已选</button>
-          <button class="btn btn-sm btn-secondary" onclick="warpDeploy(getSelectedIds())" title="给已选主机一键安装全局 WARP（方案A：含 tailnet 防冲突 + 开机自启），解决 IP 送中">🌐 装WARP</button>
+          <button class="btn btn-sm btn-secondary" onclick="warpDeploy(getSelectedIds())" title="给已选主机装 WARP 分流（Google/YouTube/Gemini/AI 走 WARP，其余走原生），解决 IP 送中">🌐 装WARP分流</button>
           <button class="btn btn-sm btn-secondary" onclick="cnCheckAll(getSelectedIds())" title="从国内探针对已选主机做 TCP/ICMP 探活，判断是否被墙">🇨🇳 国内探活</button>
           <button class="btn btn-sm btn-primary-outline" onclick="inspectSelectedServers()" title="巡检已选主机">🩺 巡检</button>
           <button class="btn btn-sm btn-secondary" onclick="openCommandModalForSelected()" title="向已选 VPS 批量发送 Shell 命令">💻 批量命令</button>
@@ -978,6 +978,15 @@
         </button>
         <button class="btn btn-sm btn-primary-outline" onclick="inspectSelectedServers()" title="巡检已选主机">
           🩺 巡检
+        </button>
+        <button class="btn btn-sm btn-secondary" onclick="warpDeploy(getSelectedIds())" title="给已选主机装 WARP 分流（Google/YouTube/Gemini/AI 走 WARP，其余走原生），解决 IP 送中">
+          🌐 装WARP分流
+        </button>
+        <button class="btn btn-sm btn-secondary" onclick="runSendzhongCheck(false)" title="检测已选主机的出口是否送中（装了WARP分流则测WARP出口）">
+          🎯 送中检测
+        </button>
+        <button class="btn btn-sm btn-secondary" onclick="cnCheckAll(getSelectedIds())" title="从国内探针对已选主机做 TCP/ICMP 探活，判断是否被墙">
+          🇨🇳 国内探活
         </button>
         <button class="btn btn-sm btn-secondary" onclick="openCommandModalForSelected()" title="向已选主机批量发送 Shell 命令">
           💻 批量命令

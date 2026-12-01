@@ -2607,7 +2607,7 @@ async function runSendzhongCheck(all){
 async function warpDeploy(serverIds){
   const ids = (serverIds && serverIds.length) ? serverIds : (typeof getSelectedIds==='function'?getSelectedIds():[]);
   if(!ids || ids.length===0){ if(typeof showToast==='function') showToast('请先勾选服务器','error'); return; }
-  if(!confirm('确定给选中的 '+ids.length+' 台 VPS 安装全局 WARP？\n\n将：注册/复用 WARP 凭据 → 全局出站走 WARP → 加 tailnet 防冲突规则 → 开机自启。\n不会卸载现有 sing-box 节点。')) return;
+  if(!confirm('确定给选中的 '+ids.length+' 台 VPS 安装 WARP 分流？\n\n将：注册/复用 WARP 凭据 → 建 WARP 出站 → Google/YouTube/Gemini/AI 走 WARP，其余走原生 → 不影响 SSH/tailnet → 开机自启。\n不会卸载现有 sing-box 节点。')) return;
   try{
     const res=await fetch('/api/warp_deploy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_ids:ids})});
     const d=await res.json();
@@ -2617,3 +2617,5 @@ async function warpDeploy(serverIds){
   }catch(e){ if(typeof showToast==='function') showToast('请求失败: '+e.message,'error'); }
 }
 window.warpDeploy = warpDeploy;
+window.runSendzhongCheck = runSendzhongCheck;
+window.cnCheckAll = cnCheckAll;

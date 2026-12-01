@@ -3108,13 +3108,19 @@ def api_sendzhong_check():
 
     # 送中判定统一走 IPv4：Google 的地区判定以 IPv4 出口为准，且节点出站多为 IPv4；
     # 用 redirect_url 不跟随跳转（跟随会丢失 hkredirect 特征），四判据交叉验证避免漏判/错判。
+    # 智能探测：装了 WARP 分流(sing-box warp-out)就绑 warp 接口测——反映用户实际访问
+    # Google/YouTube 的出口；否则走系统默认。返回值多带 MODE 字段标明探测路径。
     probe = (
-        "IP=$(curl -4 -s -m 10 https://api.ipify.org 2>/dev/null); "
-        "G=$(curl -4 -s -m 12 -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
-        "GM=$(curl -4 -s -m 12 -A 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15' -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
-        "NB=$(curl -4 -sL -m 15 -o /dev/null -w '%{url_effective}' https://notebooklm.google.com/ 2>/dev/null); "
-        "Y=$(curl -4 -sL -m 15 'https://www.youtube.com/red?hl=en' 2>/dev/null | grep -io 'not available in your country' | head -1); "
-        "echo \"SENDZHONG|${IP}|${G}|${GM}|${NB}|${Y}\""
+        "CURL='curl -4 -s'; MODE=native; "
+        "if ip link show warp >/dev/null 2>&1 && "
+        "grep -q '\"tag\": \"warp-out\"' /etc/sing-box/config.json 2>/dev/null; then "
+        "  CURL='curl -4 -s --interface warp'; MODE=split; fi; "
+        "IP=$($CURL -m 10 https://api.ipify.org 2>/dev/null); "
+        "G=$($CURL -m 12 -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
+        "GM=$($CURL -m 12 -A 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15' -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null); "
+        "NB=$($CURL -L -m 15 -o /dev/null -w '%{url_effective}' https://notebooklm.google.com/ 2>/dev/null); "
+        "Y=$($CURL -L -m 15 'https://www.youtube.com/red?hl=en' 2>/dev/null | grep -io 'not available in your country' | head -1); "
+        "echo \"SENDZHONG|${IP}|${G}|${GM}|${NB}|${Y}|${MODE}\""
     )
 
     import re as _re
@@ -3146,6 +3152,7 @@ def api_sendzhong_check():
             gm = parts[3] if len(parts) > 3 else ""
             nb = parts[4] if len(parts) > 4 else ""
             y = parts[5] if len(parts) > 5 else ""
+            probe_mode = parts[6] if len(parts) > 6 else "native"
             # 判据1: Google桌面跳转 .hk + hkredirect
             g_sent = bool(g and ("google.com.hk" in g or "google.cn" in g or "google.com.tw" in g) and "hkredirect" in g)
             # 判据2: iPhone UA 跳转 google.cn/m
@@ -3166,13 +3173,14 @@ def api_sendzhong_check():
                 verdict = "未送中"; level = "safe"
             icon = {"danger": "🚫", "warn": "⚠️", "safe": "✅"}[level]
             marks = " ".join(f"{n}={'X' if h else 'O'}" for n, h, _ in detail)
-            append_task_log(task_id, f"  {icon} {s_name}: {verdict} ({hits}/4) | 出口IPv4={ip} | {marks}", step=f"完成 {s_name}")
+            mode_tag = "分流(WARP)" if probe_mode == "split" else "原生"
+            append_task_log(task_id, f"  {icon} {s_name}: {verdict} ({hits}/4) | 出口IPv4={ip} [{mode_tag}] | {marks}", step=f"完成 {s_name}")
             for dn, dh, dv in detail:
                 append_task_log(task_id, f"      {'✗' if dh else '✓'} {dn}: {dv[:120]}")
             # 持久化到卡片：写入对应服务器的 sz_status 字段
             sz_status = {
                 "verdict": verdict, "level": level, "hits": hits, "total": 4,
-                "exit_ip": ip, "google_url": g, "google_sent": g_sent,
+                "exit_ip": ip, "probe_mode": probe_mode, "google_url": g, "google_sent": g_sent,
                 "iphone_sent": gm_sent, "notebooklm_sent": nb_sent, "youtube_sent": y_sent,
                 "detail": [{"name": n, "sent": h, "value": v[:120]} for n, h, v in detail],
                 "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
