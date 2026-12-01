@@ -2623,6 +2623,22 @@ async function warpDeploy(serverIds){
     if(typeof openTerminal==='function') openTerminal(d.task_id, '🌐 安装WARP');
   }catch(e){ if(typeof showToast==='function') showToast('请求失败: '+e.message,'error'); }
 }
+
+// ===== 一键卸载 WARP =====
+async function warpUninstall(serverIds){
+  const ids = (serverIds && serverIds.length) ? serverIds : (typeof getSelectedIds==='function'?getSelectedIds():[]);
+  if(!ids || ids.length===0){ if(typeof showToast==='function') showToast('请先勾选服务器','error'); return; }
+  if(!confirm('确定卸载选中的 '+ids.length+' 台 VPS 的 WARP 分流？\n\n将：关闭 WARP 接口 → 清理策略路由 → 移除 sing-box 分流规则 → 删除配置 → 关闭开机自启。\n本机原生出口不受影响，不会卸载 sing-box 节点。')) return;
+  try{
+    const res=await fetch('/api/warp_uninstall',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_ids:ids})});
+    const d=await res.json();
+    if(!d.success){ if(typeof showToast==='function') showToast(d.message||'提交失败','error'); return; }
+    if(typeof showToast==='function') showToast('已提交 WARP 卸载任务（'+d.count+' 台）','info');
+    if(typeof openTerminal==='function') openTerminal(d.task_id, '🗑️ 卸载WARP');
+  }catch(e){ if(typeof showToast==='function') showToast('请求失败: '+e.message,'error'); }
+}
+window.warpUninstall = warpUninstall;
+
 window.warpDeploy = warpDeploy;
 window.runSendzhongCheck = runSendzhongCheck;
 window.cnCheckAll = cnCheckAll;

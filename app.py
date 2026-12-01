@@ -2965,6 +2965,8 @@ def reorder_servers():
 
 WARP_REMOTE = "set -u\nexport PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nMAX_TRY=${WARP_MAX_TRY:-10}\n\nWARP_LOG_FILE=${WARP_LOG_FILE:-/tmp/.warp_log}\n: > \"$WARP_LOG_FILE\" 2>/dev/null || true\nexec >> \"$WARP_LOG_FILE\" 2>&1\n\n# === \u5206\u6d41\u6a21\u5f0f\uff1aWARP \u53ea\u505a sing-box \u51fa\u7ad9\uff0c\u9001\u4e2d\u5e73\u53f0\u8d70 WARP\uff0c\u5176\u4f59\u8d70\u539f\u751f ===\n# \u53ea\u8ba9 Google \u7cfb + AI \u8d70 WARP\uff08\u7cbe\u51c6\u6863\uff09\u3002\u8981\u52a0\u6d41\u5a92\u4f53\uff0c\u5728 sb_add \u7684\u57df\u540d\u6e05\u5355\u91cc\u52a0\u3002\n\n# --- 0. WireGuard \u5de5\u5177 ---\nif ! command -v wg-quick >/dev/null 2>&1; then\n  echo \"STEP0: \u5b89\u88c5 WireGuard \u5de5\u5177...\"\n  if command -v apt-get >/dev/null 2>&1; then apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq wireguard >/dev/null 2>&1\n  elif command -v yum >/dev/null 2>&1; then yum install -y -q wireguard-tools >/dev/null 2>&1\n  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q wireguard-tools >/dev/null 2>&1\n  elif command -v apk >/dev/null 2>&1; then apk add --no-cache wireguard-tools >/dev/null 2>&1; fi\n  command -v wg-quick >/dev/null 2>&1 || { echo \"FAIL: WireGuard \u5de5\u5177\u5b89\u88c5\u5931\u8d25\"; exit 1; }\nfi\n\nWARP_CONF=/etc/wireguard/warp.conf\nPUB=\"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=\"\nEP_POOL=\"162.159.192.1 162.159.193.1 162.159.195.1 188.114.96.1 188.114.97.1 162.159.192.8\"\nEP_IDX=0\nEP=\"162.159.192.1\"; EPPORT=2408\nWARP_SRC=172.16.0.2\n\n# sing-box \u5206\u6d41\u914d\u7f6e\u6ce8\u5165\u811a\u672c\uff08\u72ec\u7acb\u6587\u4ef6\uff0c\u5e42\u7b49\uff09\nwrite_sbinject(){\n  cat > /etc/wireguard/sb_warpsplit_inject.py <<'PYEOF'\nimport json, shutil, sys\nCFG=\"/etc/sing-box/config.json\"\nDOMAIN_SUFFIX = [\n  \"google.com\",\"google.ad\",\"google.ae\",\"google.com.hk\",\"google.cn\",\n  \"youtube.com\",\"youtu.be\",\"ytimg.com\",\"googlevideo.com\",\"gstatic.com\",\n  \"googleapis.com\",\"googleusercontent.com\",\"googledrive.com\",\"googlemail.com\",\n  \"gmail.com\",\"blogger.com\",\"blogspot.com\",\"googleplay.com\",\"gvt1.com\",\n  \"gemini.google.com\",\"notebooklm.google.com\",\"bard.google.com\",\n  \"openai.com\",\"chatgpt.com\",\"claude.ai\",\"anthropic.com\",\n  \"perplexity.ai\",\"cursor.com\",\"gemini.googleapis.com\",\n]\nDOMAIN_KEYWORD = [\"google\",\"youtube\",\"gemini\",\"notebooklm\",\"openai\",\"chatgpt\",\"claude\"]\ntry:\n  c=json.load(open(CFG,encoding=\"utf-8\"))\nexcept Exception as e:\n  print(\"SB_INJECT_FAIL: \u8bfb\u53d6\u914d\u7f6e\u5931\u8d25 %s\"%e); sys.exit(1)\nshutil.copy2(CFG, CFG+\".bak.warpsplit\")\nouts=c.setdefault(\"outbounds\",[])\nwo=None\nfor o in outs:\n  if o.get(\"tag\")==\"warp-out\": wo=o; break\nif wo is None:\n  wo={\"type\":\"direct\",\"tag\":\"warp-out\"}; outs.append(wo)\nimport re\n_wc=open(\"/etc/wireguard/warp.conf\").read() if __import__(\"os\").path.exists(\"/etc/wireguard/warp.conf\") else \"\"\n_m=re.search(r\"Address\\s*=\\s*(\\d+\\.\\d+\\.\\d+\\.\\d+)/\",_wc)\n_src=_m.group(1) if _m else \"172.16.0.2\"\nwo[\"type\"]=\"direct\"; wo[\"inet4_bind_address\"]=_src; wo[\"bind_interface\"]=\"warp\"\nprint(\"SB_BIND_SRC=\"+_src)\nroute=c.setdefault(\"route\",{}); rules=route.setdefault(\"rules\",[])\ndef isw(r): return \"google.com\" in (r.get(\"domain_suffix\") or [])\nrules=[r for r in rules if not isw(r)]\nrules.insert(0,{\"domain_suffix\":DOMAIN_SUFFIX,\"domain_keyword\":DOMAIN_KEYWORD,\"outbound\":\"warp-out\"})\nroute[\"rules\"]=rules\ntry:\n  json.dump(c,open(CFG,\"w\",encoding=\"utf-8\"),ensure_ascii=False,indent=2)\nexcept Exception as e:\n  print(\"SB_INJECT_FAIL: \u5199\u5165\u5931\u8d25 %s\"%e); sys.exit(1)\nprint(\"SB_INJECT_OK\")\nPYEOF\n  chmod +x /etc/wireguard/sb_warpsplit_inject.py\n}\n\n# \u8def\u7531\u7ba1\u7406\uff1a\u53ea\u7ed9 warp \u6e90 IP \u52a0\u7b56\u7565\u8def\u7531\uff0c\u4e0d\u63a5\u7ba1\u5168\u5c40\uff1b\u770b\u95e8\u72d7\u63a2\u6d4b warp \u63a5\u53e3\u672c\u8eab\nwrite_helper(){\n  cat > /etc/wireguard/ts-coexist.sh <<'TSEOF'\n#!/usr/bin/env bash\nWARP_TABLE=51820\ncase \"${1:-}\" in\n  start)\n    # \u6e05\u6389\u65e7\u5168\u5c40\u515c\u5e95\u89c4\u5219\uff08\u5206\u6d41\u6a21\u5f0f\u4e0d\u8981\u5168\u5c40\u63a5\u7ba1\uff09\n    ip rule del lookup \"$WARP_TABLE\" priority 10000 2>/dev/null || true\n    # \u53ea\u8ba9 warp \u6e90 IP \u7684\u6d41\u91cf\u67e5 51820 \u8868\uff08sing-box warp-out \u7ed1 172.16.0.2 \u547d\u4e2d\uff09\n    WSRC=$(ip -4 addr show dev warp 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1)\n    [ -z \"$WSRC\" ] && WSRC=172.16.0.2\n    ip rule show | grep -q \"from $WSRC lookup 51820\" || ip rule add from \"$WSRC\" lookup 51820 priority 99 2>/dev/null\n    for r in 1 2 3 4 5; do ip link show warp >/dev/null 2>&1 && break; sleep 1; done\n    if ! ip route show table \"$WARP_TABLE\" 2>/dev/null | grep -q default; then\n      ip route add default dev warp table \"$WARP_TABLE\" 2>/dev/null || true\n    fi\n    sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1\n    pkill -f '/etc/wireguard/warp-watchdog.sh' 2>/dev/null || true\n    sleep 1\n    rm -f /run/warp-watchdog-fails 2>/dev/null || true\n    nohup /etc/wireguard/warp-watchdog.sh >/dev/null 2>&1 &\n    ;;\n  stop)\n    WSRC=$(ip -4 addr show dev warp 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1); [ -z \"$WSRC\" ] && WSRC=172.16.0.2\n    ip rule del from \"$WSRC\" lookup 51820 priority 99 2>/dev/null || true\n    ip rule del lookup \"$WARP_TABLE\" priority 10000 2>/dev/null || true\n    ip route del default dev warp table \"$WARP_TABLE\" 2>/dev/null || true\n    ;;\nesac\nTSEOF\n  chmod +x /etc/wireguard/ts-coexist.sh\n  cat > /etc/wireguard/warp-watchdog.sh <<'WDEOF'\n#!/usr/bin/env bash\nSTATE=/run/warp-watchdog-fails\necho 0 > \"$STATE\" 2>/dev/null || true\nwhile true; do\n  wg show warp >/dev/null 2>&1 || { sleep 30; continue; }\n  if curl -4 -s -m 8 --interface warp https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q \"^warp=on\"; then\n    echo 0 > \"$STATE\"\n  else\n    N=$(cat \"$STATE\" 2>/dev/null || echo 0); N=$((N+1)); echo \"$N\" > \"$STATE\"\n    [ \"$N\" -ge 8 ] && { wg-quick down warp >/dev/null 2>&1; rm -f \"$STATE\"; exit 0; }\n  fi\n  sleep 30\ndone\nWDEOF\n  chmod +x /etc/wireguard/warp-watchdog.sh\n}\n\n# \u6ce8\u5165 sing-box \u5206\u6d41\uff08\u91cd\u542f sing-box\uff09\napply_singbox_split(){\n  [ -f /etc/sing-box/config.json ] || { echo \"  \u672a\u627e\u5230 sing-box \u914d\u7f6e\uff0c\u8df3\u8fc7\u6ce8\u5165\"; return 0; }\n  write_sbinject\n  local R=$(python3 /etc/wireguard/sb_warpsplit_inject.py 2>&1)\n  echo \"  $R\"\n  echo \"$R\" | grep -q SB_INJECT_OK || return 1\n  if command -v sing-box >/dev/null 2>&1 && sing-box check -c /etc/sing-box/config.json >/dev/null 2>&1; then\n    systemctl restart sing-box >/dev/null 2>&1 && echo \"  sing-box \u5206\u6d41\u5df2\u751f\u6548\" || echo \"  \u8b66\u544a: sing-box \u91cd\u542f\u5931\u8d25\"\n  else\n    echo \"  \u8b66\u544a: sing-box \u914d\u7f6e\u6821\u9a8c\u5931\u8d25\uff0c\u5df2\u4fdd\u7559\u5907\u4efd .bak.warpsplit\"\n    cp /etc/sing-box/config.json.bak.warpsplit /etc/sing-box/config.json 2>/dev/null\n    return 1\n  fi\n  return 0\n}\n\nregister_new(){\n  local KEYFILE=/tmp/wg_key_$$.der\n  openssl genpkey -algorithm X25519 -outform DER -out \"$KEYFILE\" 2>/dev/null\n  local KEY=$(tail -c 32 \"$KEYFILE\" | base64 -w0)\n  local PUBK=$(openssl pkey -inform DER -in \"$KEYFILE\" -pubout -outform DER 2>/dev/null | tail -c 32 | base64 -w0)\n  rm -f \"$KEYFILE\"\n  local REQ=\"{\\\"key\\\":\\\"${PUBK}\\\",\\\"install_id\\\":\\\"\\\",\\\"fcm_token\\\":\\\"\\\",\\\"tos\\\":\\\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\\\",\\\"model\\\":\\\"PC\\\",\\\"locale\\\":\\\"en_US\\\"}\"\n  local REG=\"\"\n  for VER in v0a3371 v0a884 v0a1328; do\n    REG=$(curl -s -X POST -H 'Content-Type: application/json' -H 'User-Agent: okhttp/3.12.1' -d \"$REQ\" \"https://api.cloudflareclient.com/${VER}/reg\" 2>/dev/null)\n    echo \"$REG\" | grep -q '\"config\"' && break\n  done\n  echo \"$REG\" | grep -q '\"config\"' || return 1\n  local A=$(echo \"$REG\" | jq -r '.result.config.interface.addresses.v4 // \"172.16.0.2\"' 2>/dev/null)\n  local AAAA=$(echo \"$REG\" | jq -r '.result.config.interface.addresses.v6 // empty' 2>/dev/null)\n  [ \"$AAAA\" = \"null\" ] && AAAA=\"\"\n  local POOL_ARR=($EP_POOL)\n  EP=\"${POOL_ARR[$((EP_IDX % ${#POOL_ARR[@]}))]}\"; EPPORT=2408; EP_IDX=$((EP_IDX+1))\n  echo \"  endpoint=$EP:$EPPORT\"\n  write_helper\n  printf '[Interface]\\nPrivateKey = %s\\nAddress = %s/32\\nTable = off\\nPostUp = /etc/wireguard/ts-coexist.sh start\\nPreDown = /etc/wireguard/ts-coexist.sh stop\\n' \"$KEY\" \"$A\" > \"$WARP_CONF\"\n  [ -n \"$AAAA\" ] && printf 'Address = %s/128\\n' \"$AAAA\" >> \"$WARP_CONF\"\n  printf '[Peer]\\nPublicKey = %s\\nAllowedIPs = 0.0.0.0/0\\nEndpoint = %s:%s\\nPersistentKeepalive = 25\\n' \"$PUB\" \"$EP\" \"$EPPORT\" >> \"$WARP_CONF\"\n  return 0\n}\n\nensure_table_off(){\n  write_helper\n  [ -f \"$WARP_CONF\" ] || return 1\n  grep -q '^Table = off' \"$WARP_CONF\" || sed -i '/^\\[Interface\\]/a Table = off' \"$WARP_CONF\"\n  grep -q 'ts-coexist.sh start' \"$WARP_CONF\" || sed -i '/^\\[Interface\\]/a PostUp = /etc/wireguard/ts-coexist.sh start\\nPreDown = /etc/wireguard/ts-coexist.sh stop' \"$WARP_CONF\"\n  sed -i '/^DNS = /d' \"$WARP_CONF\"\n  grep -qE '^PrivateKey = [A-Za-z0-9+/=]{40,}' \"$WARP_CONF\" || return 1\n  return 0\n}\n\n# \u9001\u4e2d\u68c0\u6d4b\uff1a\u7ed1 warp \u63a5\u53e3\u6d4b\uff08\u5206\u6d41\u6a21\u5f0f\u4e0b\u7cfb\u7edf\u9ed8\u8ba4\u8d70\u539f\u751f\uff0c\u5fc5\u987b\u7ed1\u63a5\u53e3\uff09\ncheck_sent(){\n  local G=$(curl -4 -s -m 12 --interface warp -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null)\n  local GM=$(curl -4 -s -m 12 --interface warp -A 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' -o /dev/null -w '%{redirect_url}' https://www.google.com/ 2>/dev/null)\n  local NB=$(curl -4 -sL -m 15 --interface warp -o /dev/null -w '%{url_effective}' https://notebooklm.google.com/ 2>/dev/null)\n  local Y=$(curl -4 -sL -m 15 --interface warp 'https://www.youtube.com/red?hl=en' 2>/dev/null | grep -io 'not available in your country' | head -1)\n  local HITS=0\n  echo \"$G\"  | grep -qiE 'google\\.com\\.hk|google\\.cn' && echo \"$G\" | grep -qi 'hkredirect' && HITS=$((HITS+1))\n  echo \"$GM\" | grep -qiE 'google\\.cn|google\\.com\\.hk' && HITS=$((HITS+1))\n  echo \"$NB\" | grep -q 'location=unsupported' && HITS=$((HITS+1))\n  [ -n \"$Y\" ] && HITS=$((HITS+1))\n  SENT_HITS=$HITS\n  [ \"$HITS\" -ge 1 ] && return 1\n  return 0\n}\n\nHAS_VALID=0\nif [ -f \"$WARP_CONF\" ] && grep -qE '^PrivateKey = [A-Za-z0-9+/=]{40,}' \"$WARP_CONF\"; then HAS_VALID=1; fi\n\nSUCCESS=0; CLEAN_IP=\"\"; SENT_HITS=0\nfor i in $(seq 1 \"$MAX_TRY\"); do\n  echo \"FLUSH[$i/$MAX_TRY]: \u51c6\u5907 WARP \u51fa\u53e3...\"\n  wg-quick down warp >/dev/null 2>&1 || true\n  if [ \"$HAS_VALID\" -eq 1 ] && [ \"$i\" -eq 1 ]; then\n    ensure_table_off || { echo \"FLUSH[$i]: \u590d\u7528\u914d\u7f6e\u6539\u9020\u5931\u8d25\"; HAS_VALID=0; continue; }\n    echo \"FLUSH[$i]: \u590d\u7528\u5df2\u6709 WARP \u51ed\u636e\"\n  else\n    register_new || { echo \"FLUSH[$i]: \u6ce8\u518c\u5931\u8d25\"; sleep 2; continue; }\n    HAS_VALID=0\n  fi\n  wg-quick up warp 2>&1; echo \"[up\u9000\u51fa\u7801=$?]\"; wg show warp >/dev/null 2>&1 || { echo \"FLUSH[$i]: \u542f\u52a8\u5931\u8d25(\u63a5\u53e3\u672a\u5efa)\"; sleep 2; continue; }\n  # \u7ed1\u63a5\u53e3\u6d4b\u51fa\u53e3\uff08\u5206\u6d41\u6a21\u5f0f\u4e0b\u5fc5\u987b\u7ed1\u63a5\u53e3\uff09\n  CURLIP=\"\"\n  for w in 1 2 3 4 5 6; do\n    CURLIP=$(curl -4 -s -m 6 --interface warp https://api.ipify.org 2>/dev/null)\n    echo \"$CURLIP\" | grep -qE '^(104\\.28|104\\.27|104\\.26|172\\.16|188\\.114)' && break\n    echo \"  \u7b49\u5f85\u63e1\u624b ${w}/6 ...\"\n    sleep 3\n  done\n  if ! echo \"$CURLIP\" | grep -qE '^(104\\.28|104\\.27|104\\.26|172\\.16|188\\.114)'; then\n    POOL_EP=($EP_POOL)\n    for pe in \"${POOL_EP[@]}\"; do\n      [ \"$pe\" = \"$EP\" ] && continue\n      wg set warp peer \"$PUB\" endpoint \"${pe}:2408\" 2>/dev/null\n      echo \"  \u5207\u6362 endpoint \u2192 ${pe}:2408\"\n      for w in 1 2 3 4; do\n        CURLIP=$(curl -4 -s -m 6 --interface warp https://api.ipify.org 2>/dev/null)\n        echo \"$CURLIP\" | grep -qE '^(104\\.28|104\\.27|104\\.26|172\\.16|188\\.114)' && break\n        sleep 2\n      done\n      echo \"$CURLIP\" | grep -qE '^(104\\.28|104\\.27|104\\.26|172\\.16|188\\.114)' && break\n    done\n  fi\n  if ! echo \"$CURLIP\" | grep -qE '^(104\\.28|104\\.27|104\\.26|172\\.16|188\\.114)'; then\n    echo \"FLUSH[$i]: WARP\u672a\u901a(\u51fa\u53e3=${CURLIP:-\u7a7a})\"; sleep 2; continue\n  fi\n  check_sent\n  echo \"FLUSH[$i]: \u51fa\u53e3=${CURLIP} \u9001\u4e2d\u547d\u4e2d=${SENT_HITS}/4\"\n  if [ \"$SENT_HITS\" -eq 0 ] && [ -n \"$CURLIP\" ]; then SUCCESS=1; CLEAN_IP=\"$CURLIP\"; break; fi\n  HAS_VALID=0\n  sleep 2\ndone\n\nif [ \"$SUCCESS\" -ne 1 ]; then\n  echo \"FAIL: \u5237 ${MAX_TRY} \u6b21\u672a\u83b7\u5e72\u51c0 WARP IP\uff08\u6700\u540e ${SENT_HITS}/4\uff09\uff0c\u5df2\u505c\u6b62\"\n  wg-quick down warp >/dev/null 2>&1 || true\n  echo \"FAIL|\u5237 ${MAX_TRY} \u6b21\u672a\u83b7\u5e72\u51c0 WARP IP\uff08\u6700\u540e ${SENT_HITS}/4\uff09\" > \"${WARP_RESULT_FILE:-/tmp/.warp_result}\"\n  exit 1\nfi\n\n# \u6ce8\u5165 sing-box \u5206\u6d41\uff08\u5931\u8d25\u5219\u6574\u4f53\u5931\u8d25\u56de\u9000\uff0c\u907f\u514d\u7559\u4e0b WARP \u63a5\u53e3\u4f46\u6ca1\u5206\u6d41\u7684\u534a\u540a\u5b50\u72b6\u6001\uff09\napply_singbox_split || {\n  echo \"FAIL: sing-box \u5206\u6d41\u6ce8\u5165\u5931\u8d25\"\n  echo \"FAIL|sing-box \u5206\u6d41\u6ce8\u5165\u5931\u8d25\" > \"${WARP_RESULT_FILE:-/tmp/.warp_result}\"\n  exit 1\n}\n\nTRACE=$(curl -4 -s -m 10 --interface warp https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep '^warp=' | head -1)\nRULECHK=$(ip rule show | grep -c 'from 172.16.0.2 lookup 51820')\nif command -v systemctl >/dev/null 2>&1; then\n  systemctl enable wg-quick@warp.service >/dev/null 2>&1\nfi\necho \"RESULT|WARP_IP=${CLEAN_IP}|TRACE=${TRACE}|SPLIT_RULE=${RULECHK}|MODE=split|FLUSH_OK\" > \"${WARP_RESULT_FILE:-/tmp/.warp_result}\"\n"
 
+WARP_UNINSTALL = 'set -u\nexport PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nWARP_LOG_FILE=${WARP_LOG_FILE:-/tmp/.warp_log}\n: > "$WARP_LOG_FILE" 2>/dev/null || true\nexec >> "$WARP_LOG_FILE" 2>&1\n\necho "=== 开始卸载 WARP 分流 ==="\n\n# 1. 停看门狗\npkill -f \'/etc/wireguard/warp-watchdog.sh\' 2>/dev/null || true\nrm -f /run/warp-watchdog-fails 2>/dev/null || true\necho "1/6 看门狗已停止"\n\n# 2. 关闭 WARP 接口（会触发 PreDown 清路由）\nif command -v wg-quick >/dev/null 2>&1; then\n  wg-quick down warp >/dev/null 2>&1 || true\nfi\necho "2/6 WARP 接口已关闭"\n\n# 3. 兜底清理策略路由\nip rule del from 172.16.0.2 lookup 51820 priority 99 2>/dev/null || true\nip rule del lookup 51820 priority 10000 2>/dev/null || true\nip route del default dev warp table 51820 2>/dev/null || true\necho "3/6 策略路由已清理"\n\n# 4. 从 sing-box 移除 warp-out 出站 + 分流规则（校验失败回滚）\nif [ -f /etc/sing-box/config.json ]; then\npython3 - <<\'PYEOF\'\nimport json, shutil\nCFG="/etc/sing-box/config.json"\nc=json.load(open(CFG,encoding="utf-8"))\nshutil.copy2(CFG, CFG+".bak.warp-uninstall")\nc["outbounds"]=[o for o in c.get("outbounds",[]) if o.get("tag")!="warp-out"]\nroute=c.setdefault("route",{})\nroute["rules"]=[r for r in route.get("rules",[]) if "google.com" not in (r.get("domain_suffix") or [])]\njson.dump(c,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)\nprint("SB_REMOVE_OK")\nPYEOF\n  if command -v sing-box >/dev/null 2>&1 && sing-box check -c /etc/sing-box/config.json >/dev/null 2>&1; then\n    systemctl restart sing-box >/dev/null 2>&1 && echo "4/6 sing-box 分流已移除并重启" || echo "4/6 警告: sing-box 重启失败"\n  else\n    cp /etc/sing-box/config.json.bak.warp-uninstall /etc/sing-box/config.json 2>/dev/null || true\n    echo "4/6 警告: sing-box 移除校验失败,已恢复备份"\n  fi\nelse\n  echo "4/6 无 sing-box 配置,跳过"\nfi\n\n# 5. 删除配置文件 + 关闭开机自启\nrm -f /etc/wireguard/warp.conf /etc/wireguard/ts-coexist.sh /etc/wireguard/warp-watchdog.sh /etc/wireguard/sb_warpsplit_inject.py\nif command -v systemctl >/dev/null 2>&1; then systemctl disable wg-quick@warp.service >/dev/null 2>&1 || true; fi\necho "5/6 配置文件与开机自启已清除"\n\n# 6. 验证\nsleep 1\nNATIVE_IP=$(curl -4 -s -m 8 https://api.ipify.org 2>/dev/null)\nWARP_LEFT=$(ip link show warp 2>/dev/null | wc -l)\necho "6/6 完成: 本机出口=${NATIVE_IP}, warp接口残留=${WARP_LEFT}"\necho "RESULT|UNINSTALLED|NATIVE_IP=${NATIVE_IP}|WARP_LEFT=${WARP_LEFT}" > "${WARP_RESULT_FILE:-/tmp/.warp_result}"\n'
+
 @app.route('/api/warp_deploy', methods=['POST'])
 def api_warp_deploy():
     """一键给送中节点装 WARP 分流（Google/YouTube/Gemini/AI 走 WARP，其余走原生；sing-box 出站，不影响 tailnet/SSH）。"""
@@ -3080,6 +3082,137 @@ def api_warp_deploy():
             ok = sum(1 for r in results if r.get("success"))
             failed = len(targets) - ok
             append_task_log(task_id, f"=== 完成：{ok}/{len(targets)} 台安装成功，{failed} 台失败 ===", step="完成", progress=100)
+            finish_task(task_id, success=(failed == 0), error=(None if failed == 0 else f"{failed}/{len(targets)} 台失败"))
+        except Exception as ex:
+            append_task_log(task_id, f"任务异常：{ex}", step="异常")
+            finish_task(task_id, success=False, error=str(ex))
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id, "count": len(targets)})
+
+
+@app.route('/api/warp_uninstall', methods=['POST'])
+def api_warp_uninstall():
+    """一键卸载 WARP 分流：关接口/清路由/移除 sing-box 分流/删配置/关自启。"""
+    data = request.get_json() or {}
+    server_ids = data.get("server_ids")
+    cfg = load_config()
+    servers = cfg.get("servers", [])
+    if server_ids and len(server_ids) > 0:
+        str_sids = [str(x) for x in server_ids]
+        targets = [s for s in servers if str(s.get("id")) in str_sids]
+    else:
+        targets = servers
+    if not targets:
+        return jsonify({"success": False, "message": "未找到任何目标 VPS"}), 400
+
+    task_id = create_task("warp_uninstall", "", f"卸载WARP ({len(targets)} 台)")
+    job_tag = task_id.replace("-", "")[:10]
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_single(srv):
+        import hashlib, time, base64 as _b64
+        s_name = srv.get("name") or srv.get("host")
+        s_host = srv.get("host"); s_port = srv.get("port", 22)
+        user = srv.get("user", "root"); pwd = srv.get("password"); key = srv.get("private_key")
+        tag = job_tag + "_" + hashlib.md5(str(srv.get("id") or s_host).encode()).hexdigest()[:8]
+        result_file = "/tmp/.warp_result_" + tag
+        log_file = "/tmp/.warp_log_" + tag
+        script_file = "/tmp/.warp_run_" + tag + ".sh"
+        remote_this = WARP_UNINSTALL.replace("${WARP_RESULT_FILE:-/tmp/.warp_result}", result_file) \
+                                    .replace("${WARP_LOG_FILE:-/tmp/.warp_log}", log_file)
+        append_task_log(task_id, f"▶ 开始给 {s_name} ({s_host}) 卸载 WARP ...", step=f"卸载 {s_name}")
+        try:
+            runner = SSHRunner(s_host, s_port, user, pwd, key, timeout=15)
+            runner.connect()
+            script_b64 = _b64.b64encode(remote_this.encode()).decode()
+            launcher = (
+                "echo " + script_b64 + " | base64 -d > " + script_file + "\n"
+                "chmod +x " + script_file + "\n"
+                "rm -f " + result_file + " " + log_file + "\n"
+                "setsid nohup bash " + script_file + " >/dev/null 2>&1 < /dev/null &\n"
+                "sleep 2\n"
+                "echo LAUNCHED"
+            )
+            code, out = runner.run_cmd(launcher, timeout=20, pty=False)
+            runner.close()
+            if "LAUNCHED" not in out:
+                append_task_log(task_id, f"  ✗ {s_name}: 后台启动失败 | {strip_ansi(out)[-200:]}", step=f"完成 {s_name}")
+                return {"name": s_name, "success": False, "error": "后台启动失败"}
+        except Exception as ex:
+            try: runner.close()
+            except Exception: pass
+            append_task_log(task_id, f"  ✗ {s_name}: 下发失败 - {ex}", step=f"完成 {s_name}")
+            return {"name": s_name, "success": False, "error": str(ex)}
+
+        deadline = time.time() + 300
+        seen_lines = 0
+        last_result = ""
+        while time.time() < deadline:
+            time.sleep(3)
+            try:
+                r2 = SSHRunner(s_host, s_port, user, pwd, key, timeout=10)
+                r2.connect()
+                cmd = (f"tail -n +{seen_lines+1} {log_file} 2>/dev/null; "
+                       f"echo '---LINES---'; wc -l < {log_file} 2>/dev/null; "
+                       f"echo '---RESULT---'; cat {result_file} 2>/dev/null")
+                c2, o2 = r2.run_cmd(cmd, timeout=12)
+                r2.close()
+                clean2 = strip_ansi(o2)
+                if "---LINES---" in clean2:
+                    logpart, rest = clean2.split("---LINES---", 1)
+                    for ln in logpart.splitlines():
+                        if ln.strip():
+                            append_task_log(task_id, f"  {ln.strip()}", step=f"卸载 {s_name}")
+                    m = re.search(r'---LINES---\s*(\d+)', clean2)
+                    if m: seen_lines = int(m.group(1))
+                if "---RESULT---" in clean2:
+                    res = clean2.split("---RESULT---", 1)[1].strip()
+                    if res.startswith("RESULT|") or res.startswith("FAIL|"):
+                        last_result = res; break
+            except Exception:
+                continue
+        if not last_result:
+            append_task_log(task_id, f"  ✗ {s_name}: 超时未获得结果（300s）", step=f"完成 {s_name}")
+            return {"name": s_name, "success": False, "error": "轮询超时"}
+        if last_result.startswith("FAIL|"):
+            append_task_log(task_id, f"  ✗ {s_name}: {last_result}", step=f"完成 {s_name}")
+            return {"name": s_name, "success": False, "error": last_result}
+
+        # 清掉卡片上的 warp 检测结果（保留 native）——异步，避免阻塞任务完成
+        srv_id = srv.get("id")
+        def _clear_card():
+            try:
+                with config_lock:
+                    cur = load_config()
+                    for x in cur.get("servers", []):
+                        if str(x.get("id")) == str(srv_id):
+                            z = x.get("sz_status")
+                            if z and isinstance(z, dict):
+                                z.pop("warp", None)
+                                if z.get("probe_mode") == "split":
+                                    z["probe_mode"] = "native"
+                                    if z.get("native"):
+                                        nz = z["native"]
+                                        for k in ("verdict","level","hits","exit_ip"):
+                                            if k in nz: z[k] = nz[k]
+                            break
+                    save_config_unlocked(cur)
+            except Exception:
+                pass
+        threading.Thread(target=_clear_card, daemon=True).start()
+        append_task_log(task_id, f"  ✓ {s_name}: {last_result}", step=f"完成 {s_name}")
+        return {"name": s_name, "success": True, "result": last_result}
+
+    def worker():
+        append_task_log(task_id, f"开始批量卸载 WARP，共 {len(targets)} 台", step="初始化", progress=5)
+        try:
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                results = list(ex.map(run_single, targets))
+            ok = sum(1 for r in results if r.get("success"))
+            failed = len(targets) - ok
+            append_task_log(task_id, f"=== 完成：{ok}/{len(targets)} 台卸载成功，{failed} 台失败 ===", step="完成", progress=100)
             finish_task(task_id, success=(failed == 0), error=(None if failed == 0 else f"{failed}/{len(targets)} 台失败"))
         except Exception as ex:
             append_task_log(task_id, f"任务异常：{ex}", step="异常")
