@@ -2,7 +2,12 @@ __pycache__/
 *.py[cod]
 *$py.class
 data/config.json
+data/
 data/*.tmp
 .venv/
 venv/
 .DS_Store
+*.bak
+*.bak-*
+*.tmp
+*.log
