@@ -306,6 +306,12 @@ async function refreshKomariStatus(silent) {
   } catch(e) { if (!silent) showToast('网络错误：' + e.message); }
 }
 
+// 账单周期下拉: 自定义时显示天数输入框
+function toggleCycleCustom() {
+  const v = document.getElementById('arch-cycle').value;
+  document.getElementById('arch-cycle-custom').style.display = (v === 'custom') ? 'block' : 'none';
+}
+
 // 打开档案编辑弹窗
 function openArchiveModal(id) {
   const s = (state.config.servers || []).find(x => String(x.id) === String(id));
@@ -316,10 +322,28 @@ function openArchiveModal(id) {
   document.getElementById('arch-group').value = s.komari_group || '';
   document.getElementById('arch-price').value = s.price != null ? s.price : '';
   document.getElementById('arch-currency').value = s.currency || '¥';
-  document.getElementById('arch-cycle').value = s.billing_cycle || '';
+  // 账单周期: 30=月 / 365=年 / 其他=自定义
+  const cyc = (s.billing_cycle != null && s.billing_cycle !== '') ? String(s.billing_cycle) : '';
+  const cycSel = document.getElementById('arch-cycle');
+  const cycCustom = document.getElementById('arch-cycle-custom');
+  if (cyc === '30' || cyc === '365') {
+    cycSel.value = cyc; cycCustom.style.display = 'none';
+  } else if (cyc) {
+    cycSel.value = 'custom'; cycCustom.value = cyc; cycCustom.style.display = 'block';
+  } else {
+    cycSel.value = '30'; cycCustom.style.display = 'none';
+  }
   document.getElementById('arch-expire').value = s.expired_at ? String(s.expired_at).slice(0,10) : '';
-  const gb = s.traffic_limit ? (Number(s.traffic_limit) / 1073741824) : '';
-  document.getElementById('arch-traffic').value = gb;
+  // 流量上限: >=1TB 自动用 TB 单位显示
+  const tlBytes = s.traffic_limit ? Number(s.traffic_limit) : 0;
+  const gb = tlBytes / 1073741824;
+  if (gb >= 1024) {
+    document.getElementById('arch-traffic-unit').value = 'TB';
+    document.getElementById('arch-traffic').value = (gb / 1024).toFixed(2).replace(/\.?0+$/, '');
+  } else {
+    document.getElementById('arch-traffic-unit').value = 'GB';
+    document.getElementById('arch-traffic').value = gb ? gb.toFixed(1).replace(/\.0$/, '') : '';
+  }
   document.getElementById('arch-tltype').value = s.traffic_limit_type || 'sum';
   openModal('modal-komari-archive');
 }
@@ -327,15 +351,19 @@ function openArchiveModal(id) {
 async function saveArchive() {
   const id = document.getElementById('archive-server-id').value;
   if (!id) return;
-  const trafficGB = Number(document.getElementById('arch-traffic').value || 0);
+  const trafficVal = Number(document.getElementById('arch-traffic').value || 0);
+  const trafficUnit = document.getElementById('arch-traffic-unit').value;
+  const trafficBytes = Math.round(trafficVal * (trafficUnit === 'TB' ? 1099511627776 : 1073741824));
+  const cycSel = document.getElementById('arch-cycle').value;
+  const billingCycle = cycSel === 'custom' ? document.getElementById('arch-cycle-custom').value.trim() : cycSel;
   const body = {
     komari_name: document.getElementById('arch-name').value.trim(),
     komari_group: document.getElementById('arch-group').value.trim(),
     price: document.getElementById('arch-price').value,
     currency: document.getElementById('arch-currency').value,
-    billing_cycle: document.getElementById('arch-cycle').value,
+    billing_cycle: billingCycle,
     expired_at: document.getElementById('arch-expire').value,
-    traffic_limit: Math.round(trafficGB * 1073741824),
+    traffic_limit: trafficBytes,
     traffic_limit_type: document.getElementById('arch-tltype').value
   };
   try {
@@ -346,7 +374,7 @@ async function saveArchive() {
     if (!d.success) throw new Error(d.message || '保存失败');
     showToast('✅ ' + d.message);
     closeModal('modal-komari-archive');
-    await loadServers();
+    await loadConfig();
   } catch (e) { showToast('❌ ' + e.message); }
 }
 
@@ -386,7 +414,7 @@ async function addToKomari(id) {
     if (!d.success) throw new Error(d.message || '添加失败');
     showToast('✅ 节点已创建，Agent 正在后台安装（任务 ' + d.task_id + '）');
     closeModal('modal-global-config');
-    await loadServers();
+    await loadConfig();
     // 轮询任务完成后刷新探针状态
     pollKomariTask(d.task_id);
   } catch (e) { showToast('❌ ' + e.message); }
@@ -422,7 +450,7 @@ async function removeFromKomari(id) {
     const d = await r.json();
     if (!d.success) throw new Error(d.message || '移除失败');
     showToast('✅ ' + d.message);
-    await loadServers();
+    await loadConfig();
     setTimeout(() => refreshKomariStatus(true), 4000);
   } catch (e) { showToast('❌ ' + e.message); }
 }
@@ -451,7 +479,6 @@ function fmtUptime(sec) {
 }
 
 // 加载配置时自动拉一次探针状态
-const _origLoadServers = typeof loadServers === 'function' ? loadServers : null;
 
 
 function renderServers() {
