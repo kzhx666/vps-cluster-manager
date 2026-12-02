@@ -1,6 +1,6 @@
 # 多 VPS 集群一键批量安装与巡检控制台 (VPS Cluster Manager)
 
-> 🚀 **统一配置与个性化定制兼备的高效集群管理工具**。专为多台海外 VPS、NAT 受限主机、纯净 Alpine 机器设计，一键批量部署 Sing-box 核心王牌协议（VLESS-Reality / Hysteria 2 / TUIC v5 / Cloudflare Argo），并无缝与 **[cf-node-manager-plus](https://github.com/kzhx666/cf-node-manager-plus)** 节点管理平台联动。
+> 🚀 **统一配置与个性化定制兼备的高效集群管理工具**。专为多台海外 VPS、NAT 受限主机、纯净 Alpine 机器设计，一键批量部署 Sing-box 核心王牌协议（VLESS-Reality / Hysteria 2 / TUIC v5 / Cloudflare Argo），并无缝与 **[cf-node-manager-plus](https://github.com/kzhx666/cf-node-manager-plus)** 节点管理平台、**[Komari](https://github.com/komari-monitor/komari)** 服务器探针双向联动。
 
 ---
 
@@ -84,6 +84,21 @@
 - 部署任务具备独立实时日志通道，前台黑色终端控制台自动逐行滚动展示远端构建日志；
 - 一键集群健康巡检：Ping 延迟、Sing-box 进程、监听端口、Argo 状态；
 - 一键流媒体与 AI 解锁测试：自动检测 ChatGPT、YouTube Premium、Netflix 解锁等级。
+
+### 13. 📊 Komari 服务器探针深度集成（双向联动）
+- **机器档案统一管理**：在面板为每台 VPS 维护价格、币种、账单周期、到期日、流量上限等档案信息；
+- **一键加入探针**：点击「➕ 加入探针」自动完成 `创建探针节点 → 写入档案 → SSH 安装 komari-agent → 上线`，全程无需手动干预；
+- **智能名称匹配 + 手动匹配**：面板机器与探针节点按名称自动关联，名称写法不一致时可用「🔗 手动匹配探针」自行选择；已存在的同名节点直接关联，绝不重复创建；
+- **实时数据回显**：卡片直接展示探针采集的 CPU（含型号/核心数）、内存、磁盘（含已用/总量）、流量 SUM Limit 进度条（无限流量显示 ∞）、实时网速、负载/进程/连接数、在线时长；
+- **档案以探针为真相源**：价格/到期等信息从探针自动同步到面板，到期剩余天数实时计算并分级提醒（≤7 天红 / ≤30 天橙）；
+- **CN 可达与送中状态**：卡片徽章直接显示国内探活延迟、送中/未送中判定，与探针数据同屏呈现。
+
+### 14. 🎨 现代化交互界面
+- **亮/暗双主题**：一键切换（状态本地记忆），亮色清新简洁、暗色赛博玻璃，全组件适配；
+- **毛玻璃卡片**：半透明背景 + 背景模糊 + 动态光斑，hover 轻微上浮；
+- **信息密度自适应**：卡片分区展示、次要操作收进「详情▾」折叠菜单，名称/徽章/IP/系统标签整齐排列；
+- **响应式布局**：窄屏自动压缩 header 与卡片，移动端友好；
+- **专属网页图标**：内置 SVG/PNG/ICO 多格式 favicon。
 
 ---
 
@@ -173,13 +188,18 @@ vps-cluster-manager/
 │   └── config.json            # 集群服务器凭据与全局策略
 ├── static/
 │   ├── css/
-│   │   └── style.css          # Cyber Dark 现代毛玻璃 UI 样式库
-│   └── js/
-│       └── main.js            # 响应式交互、多选与实时终端日志轮询引擎
+│   │   ├── style.css          # 基础样式库（含主题系统与毛玻璃）
+│   │   └── app-v2.css         # 前端实际加载的样式（破缓存版本）
+│   ├── js/
+│   │   ├── main.js            # 响应式交互、多选与实时终端日志轮询引擎
+│   │   └── app-v2.js          # 前端实际加载的脚本（破缓存版本）
+│   ├── favicon.svg/png/ico    # 多格式网页图标
 ├── templates/
-│   └── index.html             # 单页管理控制台
+│   ├── index.html             # 单页管理控制台（Komari 集成 / 双主题 / 毛玻璃）
+│   └── login.html             # 安全登录网关
 └── README.md                  # 项目使用与配置说明文档
 ```
+> 🔒 `data/`（含服务器密码与全局配置）已加入 `.gitignore`，不会进入版本库；升级时配置由系统级备份目录自动保留。
 
 ---
 
@@ -213,3 +233,4 @@ root:MyPassword123@1.2.3.4:22
 
 - **[sb-install-plus](https://github.com/kzhx666/sb-install-plus)**: 极速单机与集群底层脚本，无缝兼容自动化静默安装与交互式菜单
 - **[cf-node-manager-plus](https://github.com/kzhx666/cf-node-manager-plus)**: 现代化节点管理平台与订阅转换中心，支持优选域名智能匹配与探针流量联动
+- **[Komari](https://github.com/komari-monitor/komari)**: 轻量级服务器探针，面板支持一键注册节点、自动安装 Agent、实时性能与流量数据双向回显（需在全局配置中填入 Komari 地址与 API Key）
