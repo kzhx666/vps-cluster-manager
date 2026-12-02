@@ -3838,7 +3838,11 @@ def api_komari_archive(server_id):
         s2 = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
         for fld in allowed:
             if fld in data and s2:
-                s2[fld] = data[fld]
+                v = data[fld]
+                # 到期日期统一规范为 RFC3339（纯日期补 T00:00:00Z）
+                if fld == 'expired_at' and isinstance(v, str) and v.strip() and 'T' not in v:
+                    v = v.strip()[:10] + 'T00:00:00Z'
+                s2[fld] = v
         save_config_unlocked(cfg)
     uuid = server.get("komari_uuid")
     if uuid:
