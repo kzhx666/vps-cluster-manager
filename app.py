@@ -1,6 +1,8 @@
 import os
 import sys
 import json
+import urllib.request
+import urllib.error
 import uuid
 import time
 import re
@@ -3472,6 +3474,414 @@ def background_periodic_inspector():
 
 inspector_thread = threading.Thread(target=background_periodic_inspector, daemon=True)
 inspector_thread.start()
+
+# ==============================================================================
+# Komari 探针集成 (一键添加 + 档案写入 + 实时回显)
+# ==============================================================================
+KOMARI_CONFIG_KEY = "komari"  # global 下的子字典
+
+def get_komari_config(cfg=None):
+    """取 Komari 配置（默认内置）"""
+    if cfg is None:
+        cfg = load_config()
+    g = cfg.get("global", {})
+    k = g.get(KOMARI_CONFIG_KEY, {})
+    return {
+        "url": (k.get("url") or "https://nz.041639.xyz/").rstrip("/"),
+        "api_key": k.get("api_key", ""),
+    }
+
+def komari_api(method, path, payload=None, timeout=25):
+    """调用 Komari API，Bearer token 鉴权。返回 (ok, data)"""
+    kc = get_komari_config()
+    if not kc["api_key"]:
+        return False, {"error": "未配置 Komari API Key"}
+    url = kc["url"] + path
+    headers = {"Authorization": "Bearer " + kc["api_key"], "Content-Type": "application/json"}
+    try:
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+                                     headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            try:
+                return True, json.loads(body)
+            except Exception:
+                return True, {"raw": body}
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        return False, {"error": f"HTTP {e.code}: {body[:200]}"}
+    except Exception as e:
+        return False, {"error": str(e)}
+
+def komari_rpc(method, params=None, timeout=25):
+    """调用 Komari JSON-RPC2，返回 (ok, result)"""
+    kc = get_komari_config()
+    if not kc["api_key"]:
+        return False, {"error": "未配置 Komari API Key"}
+    payload = {"jsonrpc": "2.0", "method": method, "params": params or {}, "id": 1}
+    req = urllib.request.Request(
+        kc["url"] + "/api/rpc2",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Authorization": "Bearer " + kc["api_key"], "Content-Type": "application/json"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if "error" in d:
+                return False, d["error"]
+            return True, d.get("result")
+    except Exception as e:
+        return False, {"error": str(e)}
+
+def build_komari_archive(server):
+    """从 server 档案构造 Komari edit 字段"""
+    arch = {}
+    name = (server.get("komari_name") or server.get("name") or server.get("host") or "").strip()
+    if name:
+        arch["name"] = name
+    price = server.get("price")
+    if price not in (None, ""):
+        try:
+            arch["price"] = float(price)
+        except (ValueError, TypeError):
+            pass
+    cur = (server.get("currency") or "").strip()
+    if cur:
+        arch["currency"] = cur
+    cycle = server.get("billing_cycle")
+    if cycle not in (None, ""):
+        try:
+            arch["billing_cycle"] = int(cycle)
+        except (ValueError, TypeError):
+            pass
+    limit = server.get("traffic_limit")
+    if limit not in (None, ""):
+        try:
+            arch["traffic_limit"] = int(limit)  # bytes
+        except (ValueError, TypeError):
+            pass
+    tltype = (server.get("traffic_limit_type") or "").strip()
+    if tltype:
+        arch["traffic_limit_type"] = tltype
+    exp = (server.get("expired_at") or "").strip()
+    if exp:
+        arch["expired_at"] = exp if exp.endswith("Z") else (exp + "T00:00:00Z")
+    grp = (server.get("komari_group") or "").strip()
+    if grp:
+        arch["group"] = grp
+    return arch
+
+def komari_install_agent_worker(task_id, server_id, token):
+    """后台线程：SSH 装 komari-agent"""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        finish_task(task_id, success=False, error="未找到服务器")
+        return
+    kc = get_komari_config(cfg)
+    host = server.get("host"); port = server.get("port", 22)
+    user = server.get("user", "root"); pwd = server.get("password"); key = server.get("private_key")
+    runner = SSHRunner(host, port, user, pwd, key, timeout=15)
+    try:
+        append_task_log(task_id, f"SSH 连接 {host}:{port}...", step="连接", progress=10)
+        runner.connect()
+        install_cmd = (
+            f"curl -fsSL -m 60 https://raw.githubusercontent.com/komari-monitor/komari-agent/main/install.sh "
+            f"| bash -s -- --endpoint {kc['url']}/ --token {token}"
+        )
+        append_task_log(task_id, "正在下载并安装 komari-agent...", step="安装 Agent", progress=35)
+        code, out = runner.run_cmd(install_cmd, log_callback=lambda ln: append_task_log(task_id, ln), timeout=180)
+        if code != 0:
+            finish_task(task_id, success=False, error=f"Agent 安装失败 (exit {code}): {out[-300:]}")
+            return
+        append_task_log(task_id, "Agent 安装完成，检查服务状态...", step="验证", progress=75)
+        code2, out2 = runner.run_cmd("systemctl is-active komari-agent && /opt/komari/agent --version 2>/dev/null || true", timeout=30)
+        append_task_log(task_id, out2.strip()[:300], step="验证", progress=90)
+        finish_task(task_id, success=True)
+    except Exception as e:
+        finish_task(task_id, success=False, error=f"SSH 异常: {e}")
+
+@app.route('/api/komari/config', methods=['GET', 'POST'])
+def api_komari_config():
+    """读取/保存 Komari 连接配置"""
+    cfg = load_config()
+    if request.method == 'GET':
+        kc = get_komari_config(cfg)
+        return jsonify({"success": True, "data": {"url": kc["url"], "api_key_set": bool(kc["api_key"])}})
+    data = request.get_json(silent=True) or {}
+    with config_lock:
+        cfg = load_config()
+        g = cfg.setdefault("global", {})
+        k = g.setdefault(KOMARI_CONFIG_KEY, {})
+        if "url" in data:
+            k["url"] = data["url"].strip().rstrip("/")
+        if "api_key" in data and data["api_key"].strip():
+            k["api_key"] = data["api_key"].strip()
+        save_config_unlocked(cfg)
+    return jsonify({"success": True, "message": "Komari 配置已保存"})
+
+@app.route('/api/komari/status', methods=['GET'])
+def api_komari_status():
+    """拉取 Komari 全部节点实时状态（RPC2 批量）并按 name/uuid 匹配 server"""
+    ok, nodes_resp = komari_api("GET", "/api/admin/client/list")
+    if not ok:
+        return jsonify({"success": False, "message": nodes_resp.get("error", "拉取失败")})
+    nodes = nodes_resp if isinstance(nodes_resp, list) else []
+
+    # RPC2 批量拉实时状态
+    latest = {}
+    ok2, st = komari_rpc("common:getNodesLatestStatus")
+    if ok2 and isinstance(st, dict):
+        for uid, s in st.items():
+            latest[str(uid).lower()] = s
+
+    cfg = load_config()
+    by_uuid = {}; by_name = {}
+    for s in cfg.get("servers", []):
+        if s.get("komari_uuid"):
+            by_uuid[str(s["komari_uuid"]).lower()] = s
+        by_name[(s.get("komari_name") or s.get("name") or "").strip()] = s
+
+    result = []
+    for n in nodes:
+        uuid = n.get("uuid", "")
+        matched = by_uuid.get(uuid.lower()) or by_name.get((n.get("name") or "").strip())
+        rt = latest.get(uuid.lower(), {})
+        traffic_used = (int(rt.get("net_total_up") or 0) + int(rt.get("net_total_down") or 0)) or None
+        result.append({
+            "uuid": uuid,
+            "name": n.get("name"),
+            "server_id": matched.get("id") if matched else None,
+            "online": bool(rt.get("online", False)) if rt else None,
+            "cpu_name": n.get("cpu_name"),
+            "cpu_cores": n.get("cpu_cores"),
+            "cpu_physical_cores": n.get("cpu_physical_cores"),
+            "cpu_usage": rt.get("cpu"),
+            "mem_total": rt.get("ram_total") or n.get("mem_total"),
+            "mem_used": rt.get("ram"),
+            "disk_total": rt.get("disk_total") or n.get("disk_total"),
+            "disk_used": rt.get("disk"),
+            "network_up": rt.get("net_out"),
+            "network_down": rt.get("net_in"),
+            "net_in": rt.get("net_in"),
+            "net_out": rt.get("net_out"),
+            "uptime": rt.get("uptime"),
+            "connections": rt.get("connections"),
+            "connections_udp": rt.get("connections_udp"),
+            "process": rt.get("process"),
+            "load": rt.get("load"),
+            "ping": rt.get("ping"),
+            "traffic_used": traffic_used,
+            "traffic_limit": n.get("traffic_limit"),
+            "ipv4": n.get("ipv4"),
+            "region": n.get("region"),
+            "os": n.get("os"),
+            "version": n.get("version"),
+            "price": n.get("price"),
+            "currency": n.get("currency"),
+            "billing_cycle": n.get("billing_cycle"),
+            "expired_at": n.get("expired_at"),
+            "group": n.get("group"),
+            "updated_at": rt.get("time") or n.get("updated_at"),
+        })
+    return jsonify({"success": True, "data": result, "count": len(result)})
+
+@app.route('/api/komari/add/<server_id>', methods=['POST'])
+def api_komari_add(server_id):
+    """一键添加：建节点 → 写档案 → 后台 SSH 装 agent"""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    if server.get("komari_uuid"):
+        return jsonify({"success": False, "message": "该服务器已加入探针，请勿重复添加"})
+
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or server.get("komari_name") or server.get("name") or server.get("host")).strip()
+
+    # 0. 查重：Komari 上若已有同名节点则直接关联，不重复创建
+    ok_list, existing = komari_api("GET", "/api/admin/client/list")
+    if ok_list and isinstance(existing, list):
+        dup = next((x for x in existing if (x.get("name") or "").strip() == name), None)
+        if dup:
+            uuid = dup.get("uuid")
+            with config_lock:
+                cfg = load_config()
+                s2 = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+                if s2:
+                    s2["komari_uuid"] = uuid
+                    s2["komari_token"] = dup.get("token", "")
+                    s2["komari_name"] = name
+                    s2["komari_added_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                for fld in ("price", "currency", "billing_cycle", "traffic_limit", "traffic_limit_type", "expired_at", "komari_group"):
+                    if fld in data and s2:
+                        s2[fld] = data[fld]
+                save_config_unlocked(cfg)
+            merged = dict(server)
+            for fld in ("price", "currency", "billing_cycle", "traffic_limit", "traffic_limit_type", "expired_at", "komari_group"):
+                if fld in data:
+                    merged[fld] = data[fld]
+            ok3, _ = komari_api("POST", f"/api/admin/client/{uuid}/edit", build_komari_archive(merged))
+            return jsonify({"success": True, "uuid": uuid, "task_id": None, "linked_existing": True,
+                            "message": f"Komari 已存在同名节点「{name}」，已直接关联并同步档案（未重复创建）"})
+
+    # 1. 创建节点
+    ok, resp = komari_api("POST", "/api/admin/client/add", {"name": name})
+    if not ok:
+        return jsonify({"success": False, "message": "创建节点失败: " + resp.get("error", "")})
+    uuid = resp.get("uuid"); token = resp.get("token")
+    if not uuid or not token:
+        return jsonify({"success": False, "message": "创建节点返回异常: " + str(resp)[:200]})
+
+    # 2. 写档案
+    with config_lock:
+        cfg = load_config()
+        s2 = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+        if s2:
+            s2["komari_uuid"] = uuid
+            s2["komari_token"] = token
+            s2["komari_name"] = name
+            s2["komari_added_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        # 档案字段从请求体合并
+        for fld in ("price", "currency", "billing_cycle", "traffic_limit", "traffic_limit_type", "expired_at", "komari_group"):
+            if fld in data and s2:
+                s2[fld] = data[fld]
+        save_config_unlocked(cfg)
+    ok2, resp2 = komari_api("POST", f"/api/admin/client/{uuid}/edit", build_komari_archive(server))
+    if not ok2:
+        app.logger.warning(f"Komari 档案写入失败: {resp2}")
+
+    # 3. 后台装 agent
+    task_id = create_task("komari_agent", server_id, name)
+    t = threading.Thread(target=komari_install_agent_worker, args=(task_id, server_id, token), daemon=True)
+    t.start()
+    return jsonify({"success": True, "uuid": uuid, "task_id": task_id,
+                    "message": f"节点已创建，正在后台安装 Agent（任务 {task_id}）"})
+
+@app.route('/api/komari/link/<server_id>', methods=['POST'])
+def api_komari_link(server_id):
+    """手动匹配：把面板 server 关联到指定的 Komari 节点(uuid)"""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    data = request.get_json(silent=True) or {}
+    uuid = (data.get("uuid") or "").strip()
+    if not uuid:
+        return jsonify({"success": False, "message": "缺少节点 uuid"})
+
+    # 校验该节点在 Komari 存在
+    ok, info = komari_api("GET", f"/api/admin/client/{uuid}")
+    if not ok or not isinstance(info, dict) or not info.get("uuid"):
+        return jsonify({"success": False, "message": "Komari 上找不到该节点"})
+    node = info
+
+    # 检查是否已被别的 server 关联
+    for s in cfg.get("servers", []):
+        if str(s.get("id")) != str(server_id) and str(s.get("komari_uuid", "")) == str(uuid):
+            return jsonify({"success": False, "message": f"该探针节点已被「{s.get('name')}」关联"})
+
+    with config_lock:
+        cfg = load_config()
+        s2 = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+        if not s2:
+            return jsonify({"success": False, "message": "服务器不存在"})
+        s2["komari_uuid"] = uuid
+        s2["komari_token"] = node.get("token", "")
+        s2["komari_name"] = node.get("name", "")
+        s2["komari_added_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        s2["komari_manual"] = True
+        for fld, nfld in (("price", "price"), ("currency", "currency"), ("billing_cycle", "billing_cycle"),
+                          ("traffic_limit", "traffic_limit"), ("traffic_limit_type", "traffic_limit_type"),
+                          ("expired_at", "expired_at"), ("komari_group", "group")):
+            if node.get(nfld) is not None:
+                s2[fld] = node[nfld]
+        save_config_unlocked(cfg)
+    return jsonify({"success": True, "message": f"已手动匹配到探针节点「{node.get('name')}」，档案已同步",
+                    "uuid": uuid, "name": node.get("name")})
+
+@app.route('/api/komari/deploy_agent/<server_id>', methods=['POST'])
+def api_komari_deploy_agent(server_id):
+    """给已关联 Komari 的机器安装/重装 agent（不需要重新建节点）"""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    uuid = server.get("komari_uuid")
+    if not uuid:
+        return jsonify({"success": False, "message": "该机器尚未关联探针节点，请先加入探针"})
+
+    # 从 Komari 取回 token
+    ok, info = komari_api("GET", f"/api/admin/client/{uuid}")
+    token = info.get("token") if ok else None
+    if not token:
+        return jsonify({"success": False, "message": "无法获取节点 token: " + (info.get("error", "") if not ok else "空")})
+
+    name = server.get("komari_name") or server.get("name") or server.get("host")
+    task_id = create_task("komari_agent", server_id, name)
+    t = threading.Thread(target=komari_install_agent_worker, args=(task_id, server_id, token), daemon=True)
+    t.start()
+    return jsonify({"success": True, "task_id": task_id,
+                    "message": f"正在后台为「{name}」安装探针 Agent（任务 {task_id}）"})
+
+@app.route('/api/komari/archive/<server_id>', methods=['POST'])
+def api_komari_archive(server_id):
+    """更新服务器档案并同步到 Komari"""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    data = request.get_json(silent=True) or {}
+    allowed = ("price", "currency", "billing_cycle", "traffic_limit", "traffic_limit_type", "expired_at", "komari_name", "komari_group")
+    with config_lock:
+        cfg = load_config()
+        s2 = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+        for fld in allowed:
+            if fld in data and s2:
+                s2[fld] = data[fld]
+        save_config_unlocked(cfg)
+    uuid = server.get("komari_uuid")
+    if uuid:
+        ok, resp = komari_api("POST", f"/api/admin/client/{uuid}/edit", build_komari_archive(dict(server, **data)))
+        if not ok:
+            return jsonify({"success": False, "message": "本地已保存，但同步 Komari 失败: " + resp.get("error", "")})
+    return jsonify({"success": True, "message": "档案已保存并同步" if uuid else "档案已保存到本地（尚未加入探针）"})
+
+@app.route('/api/komari/remove/<server_id>', methods=['POST'])
+def api_komari_remove(server_id):
+    """从 Komari 删除节点 + 卸载 agent"""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    uuid = server.get("komari_uuid")
+    if uuid:
+        komari_api("POST", f"/api/admin/client/{uuid}/remove")
+
+    def uninstall_worker():
+        c = load_config()
+        s = next((x for x in c.get("servers", []) if str(x.get("id")) == str(server_id)), None)
+        if not s: return
+        runner = SSHRunner(s.get("host"), s.get("port", 22), s.get("user", "root"), s.get("password"), s.get("private_key"), timeout=15)
+        try:
+            runner.connect()
+            runner.run_cmd("systemctl stop komari-agent 2>/dev/null; systemctl disable komari-agent 2>/dev/null; rm -f /opt/komari/agent /etc/systemd/system/komari-agent.service; systemctl daemon-reload; echo OK", timeout=60)
+        except Exception:
+            pass
+    threading.Thread(target=uninstall_worker, daemon=True).start()
+
+    with config_lock:
+        cfg = load_config()
+        s2 = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+        if s2:
+            for fld in ("komari_uuid", "komari_token", "komari_added_at"):
+                s2.pop(fld, None)
+        save_config_unlocked(cfg)
+    return jsonify({"success": True, "message": "已从探针移除，正在后台卸载 Agent"})
+
+# ------------------------------------------------------------------------------
+# Entrypoint
+# ------------------------------------------------------------------------------
 
 # ------------------------------------------------------------------------------
 # Entrypoint

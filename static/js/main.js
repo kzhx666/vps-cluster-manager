@@ -243,259 +243,475 @@ function updateStats() {
 // ------------------------------------------------------------------------------
 // Server List Rendering
 // ------------------------------------------------------------------------------
+// ==============================================================================
+// Komari 探针集成
+// ==============================================================================
+let komariStatus = {}; // uuid -> 实时数据
+
+async function saveKomariConfig() {
+  const url = document.getElementById('cfg-komari-url').value.trim();
+  const key = document.getElementById('cfg-komari-key').value.trim();
+  const st = document.getElementById('cfg-komari-status');
+  st.textContent = '保存中...';
+  const body = {};
+  if (url) body.url = url;
+  if (key) body.api_key = key;
+  try {
+    const r = await fetch('/api/komari/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || '保存失败');
+    st.textContent = '✅ 已保存，正在检测连通性...';
+    st.style.color = '#6ee7b7';
+    const t = await fetch('/api/komari/status');
+    const td = await t.json();
+    if (td.success) {
+      st.textContent = `✅ 连接成功，探针上有 ${td.count} 台节点`;
+      st.style.color = '#6ee7b7';
+      komariStatus = {};
+      (td.data || []).forEach(n => { if (n.uuid) komariStatus[n.uuid] = n; });
+      renderServers();
+    } else {
+      st.textContent = '⚠️ 已保存但连接失败：' + (td.message || '');
+      st.style.color = '#fca5a5';
+    }
+  } catch (e) {
+    st.textContent = '❌ ' + e.message;
+    st.style.color = '#fca5a5';
+  }
+}
+
+async function loadKomariConfig() {
+  try {
+    const r = await fetch('/api/komari/config');
+    const d = await r.json();
+    if (d.success && d.data) {
+      const u = document.getElementById('cfg-komari-url');
+      const k = document.getElementById('cfg-komari-key');
+      if (u) u.value = d.data.url || '';
+      const st = document.getElementById('cfg-komari-status');
+      if (st) st.textContent = d.data.api_key_set ? '✅ API Key 已配置' : '⚠️ 尚未配置 API Key';
+    }
+  } catch(e) {}
+}
+
+async function refreshKomariStatus(silent) {
+  try {
+    const r = await fetch('/api/komari/status');
+    const d = await r.json();
+    if (!d.success) { if (!silent) showToast('拉取探针状态失败：' + (d.message||'')); return; }
+    komariStatus = {};
+    (d.data || []).forEach(n => { if (n.uuid) komariStatus[n.uuid] = n; });
+    renderServers();
+    if (!silent) showToast('✅ 探针状态已刷新');
+  } catch(e) { if (!silent) showToast('网络错误：' + e.message); }
+}
+
+// 打开档案编辑弹窗
+function openArchiveModal(id) {
+  const s = (state.config.servers || []).find(x => String(x.id) === String(id));
+  if (!s) return;
+  document.getElementById('archive-server-id').value = id;
+  document.getElementById('archive-server-name').textContent = s.name || s.host;
+  document.getElementById('arch-name').value = s.komari_name || s.name || '';
+  document.getElementById('arch-group').value = s.komari_group || '';
+  document.getElementById('arch-price').value = s.price != null ? s.price : '';
+  document.getElementById('arch-currency').value = s.currency || '¥';
+  document.getElementById('arch-cycle').value = s.billing_cycle || '';
+  document.getElementById('arch-expire').value = s.expired_at ? String(s.expired_at).slice(0,10) : '';
+  const gb = s.traffic_limit ? (Number(s.traffic_limit) / 1073741824) : '';
+  document.getElementById('arch-traffic').value = gb;
+  document.getElementById('arch-tltype').value = s.traffic_limit_type || 'sum';
+  openModal('modal-komari-archive');
+}
+
+async function saveArchive() {
+  const id = document.getElementById('archive-server-id').value;
+  if (!id) return;
+  const trafficGB = Number(document.getElementById('arch-traffic').value || 0);
+  const body = {
+    komari_name: document.getElementById('arch-name').value.trim(),
+    komari_group: document.getElementById('arch-group').value.trim(),
+    price: document.getElementById('arch-price').value,
+    currency: document.getElementById('arch-currency').value,
+    billing_cycle: document.getElementById('arch-cycle').value,
+    expired_at: document.getElementById('arch-expire').value,
+    traffic_limit: Math.round(trafficGB * 1073741824),
+    traffic_limit_type: document.getElementById('arch-tltype').value
+  };
+  try {
+    const r = await fetch('/api/komari/archive/' + encodeURIComponent(id), {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+    });
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || '保存失败');
+    showToast('✅ ' + d.message);
+    closeModal('modal-komari-archive');
+    await loadServers();
+  } catch (e) { showToast('❌ ' + e.message); }
+}
+
+// 给已关联探针的机器装/重装 Agent
+async function deployKomariAgent(id) {
+  const s = (state.config.servers || []).find(x => String(x.id) === String(id));
+  if (!s) return;
+  const isReinstall = !!(s.komari_agent_installed);
+  if (!confirm(`确认${isReinstall?'重新部署':'部署'}「${s.name || s.host}」的探针 Agent？\n\n将通过 SSH 自动安装 komari-agent 并上线。`)) return;
+  showToast('⏳ 正在下发 Agent 安装任务...');
+  try {
+    const r = await fetch('/api/komari/deploy_agent/' + encodeURIComponent(id), {method:'POST'});
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || '部署失败');
+    showToast('✅ ' + d.message);
+    pollKomariTask(d.task_id);
+  } catch (e) { showToast('❌ ' + e.message); }
+}
+
+// 一键加入探针
+async function addToKomari(id) {
+  const s = (state.config.servers || []).find(x => String(x.id) === String(id));
+  if (!s) return;
+  if (!confirm(`确认将「${s.name || s.host}」加入 Komari 探针？\n\n将自动：创建节点 → 写入档案(价格/到期/流量) → SSH 安装 Agent → 上线。`)) return;
+  const body = {
+    name: s.komari_name || s.name || s.host,
+    price: s.price || '', currency: s.currency || '', billing_cycle: s.billing_cycle || '',
+    traffic_limit: s.traffic_limit || '', traffic_limit_type: s.traffic_limit_type || '',
+    expired_at: s.expired_at || '', komari_group: s.komari_group || ''
+  };
+  showToast('⏳ 正在创建探针节点...');
+  try {
+    const r = await fetch('/api/komari/add/' + encodeURIComponent(id), {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+    });
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || '添加失败');
+    showToast('✅ 节点已创建，Agent 正在后台安装（任务 ' + d.task_id + '）');
+    closeModal('modal-global-config');
+    await loadServers();
+    // 轮询任务完成后刷新探针状态
+    pollKomariTask(d.task_id);
+  } catch (e) { showToast('❌ ' + e.message); }
+}
+
+function pollKomariTask(taskId) {
+  let n = 0;
+  const t = setInterval(async () => {
+    n++;
+    try {
+      const r = await fetch('/api/tasks/' + encodeURIComponent(taskId));
+      const d = await r.json();
+      const task = d.data || {};
+      if (task.status === 'success' || task.status === 'done' || task.success === true) {
+        clearInterval(t);
+        showToast('✅ Agent 安装完成，刷新探针状态...');
+        await refreshKomariStatus(true);
+      } else if (task.status === 'failed' || task.success === false) {
+        clearInterval(t);
+        showToast('❌ Agent 安装失败：' + (task.error || '查看任务日志'));
+      }
+    } catch(e) {}
+    if (n > 60) clearInterval(t);
+  }, 3000);
+}
+
+// 从探针移除
+async function removeFromKomari(id) {
+  const s = (state.config.servers || []).find(x => String(x.id) === String(id));
+  if (!confirm(`确认将「${s?.name || id}」从 Komari 探针移除？\n\n将删除探针节点并在后台卸载 Agent。`)) return;
+  try {
+    const r = await fetch('/api/komari/remove/' + encodeURIComponent(id), {method:'POST'});
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || '移除失败');
+    showToast('✅ ' + d.message);
+    await loadServers();
+    setTimeout(() => refreshKomariStatus(true), 4000);
+  } catch (e) { showToast('❌ ' + e.message); }
+}
+
+// 工具：字节格式化
+function fmtBytes(b) {
+  if (!b || b <= 0) return '-';
+  const u = ['B','KB','MB','GB','TB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return b.toFixed(i >= 3 ? 1 : 0) + u[i];
+}
+
+function fmtSpeed(b) {
+  if (!b || b <= 0) return '0 B/s';
+  const u = ['B','KB','MB','GB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return b.toFixed(i >= 2 ? 1 : 0) + u[i] + '/s';
+}
+function fmtUptime(sec) {
+  if (!sec || sec <= 0) return '-';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  return d > 0 ? `${d}天 ${h}小时` : `${h}小时 ${Math.floor((sec%3600)/60)}分`;
+}
+
+// 加载配置时自动拉一次探针状态
+const _origLoadServers = typeof loadServers === 'function' ? loadServers : null;
+
+
 function renderServers() {
   const grid = document.getElementById('server-grid');
   const emptyState = document.getElementById('empty-state');
   if (!grid) return;
-
   grid.innerHTML = '';
   const servers = state.config.servers || [];
   const filtered = getVisibleServers();
-
   if (servers.length === 0) {
-    emptyState.style.display = 'flex';
-    grid.style.display = 'none';
-    updateSelectionUI();
-    return;
+    emptyState.style.display = 'flex'; grid.style.display = 'none';
+    updateSelectionUI(); return;
   } else {
-    emptyState.style.display = 'none';
-    grid.style.display = 'grid';
+    emptyState.style.display = 'none'; grid.style.display = 'grid';
   }
-
   if (filtered.length === 0) {
-    grid.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--text-dim);">
-        🔍 未找到符合条件的 VPS 主机
-      </div>
-    `;
-    updateSelectionUI();
-    return;
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-dim);">🔍 未找到符合条件的 VPS 主机</div>';
+    updateSelectionUI(); return;
   }
 
   filtered.forEach(s => {
     const card = document.createElement('div');
-    card.className = 'server-card';
+    card.className = 'server-card v4';
     card.setAttribute('draggable', 'true');
     card.dataset.id = s.id;
     const isSelected = state.selectedIds.has(s.id);
     if (isSelected) card.classList.add('selected');
 
-    // Status Pill
-    let statusClass = 'idle';
-    let statusText = '待部署';
-    if (s.status === 'online') {
-      statusClass = 'online';
-      statusText = '在线运行';
-    } else if (s.status === 'warning') {
-      statusClass = 'warning';
-      statusText = '进程异常';
-    } else if (s.status === 'error') {
-      statusClass = 'error';
-      statusText = '连接异常';
+    let statusClass = 'idle', statusText = '待部署';
+    if (s.status === 'online') { statusClass = 'online'; statusText = '在线运行'; }
+    else if (s.status === 'warning') { statusClass = 'warning'; statusText = '进程异常'; }
+    else if (s.status === 'error') { statusClass = 'error'; statusText = '连接异常'; }
+
+    const ku = s.komari_uuid ? (komariStatus[s.komari_uuid] || null) : null;
+    const inKomari = !!s.komari_uuid;
+    const probeOn = inKomari && ku && ku.online;
+    const pct = v => v == null ? null : Math.round(Number(v));
+    const cpuPct = ku ? pct(ku.cpu_usage) : null;
+    const memPct = (ku && ku.mem_total) ? pct(ku.mem_used / ku.mem_total * 100) : null;
+    const diskPct = (ku && ku.disk_total) ? pct(ku.disk_used / ku.disk_total * 100) : null;
+    const pc = v => v == null ? 'var(--text-dim)' : (v >= 85 ? '#f87171' : v >= 60 ? '#fbbf24' : '#34d399');
+
+    // 徽章（放到机器名旁）
+    const badges = [];
+    if (s.sz_status) {
+      const z = s.sz_status;
+      const mk = (r, label) => {
+        if (!r) return '';
+        const lv = r.level || 'safe';
+        const cls = lv === 'danger' ? 'badge-danger' : lv === 'warn' ? 'badge-warning' : 'badge-success';
+        const txt = lv === 'danger' ? '送中' : lv === 'warn' ? '疑似' : '未送中';
+        return `<span class="badge ${cls} badge-sm">${label} ${txt}</span>`;
+      };
+      const h = mk(z.native || {level:z.level}, '🏠'); if (h) badges.push(h);
+      if (z.warp) { const w = mk(z.warp, '🌐'); if (w) badges.push(w); }
+    }
+    if (s.cn_status) {
+      const c = s.cn_status;
+      const tip = `国内探活 ${c.checked_at||''}｜ICMP ${c.ping_ms||'-'}ms${c.err?'｜'+c.err:''}`;
+      badges.push(c.tcp_ok
+        ? `<span class="badge badge-success badge-sm" title="${escapeHtml(tip)}">🇨🇳 ${c.tcp_ms||''}ms</span>`
+        : `<span class="badge badge-danger badge-sm" title="${escapeHtml(tip)}">🇨🇳 不可达</span>`);
     }
 
-    // NAT tag
-    let portTagHtml = '';
-    if (s.port_mode === 'nat' && s.port_range) {
-      portTagHtml = `<span class="pill-tag tag-nat">NAT [${s.port_range}]</span>`;
-    } else {
-      portTagHtml = `<span class="pill-tag">标准全端口</span>`;
+    // 探针控制按钮
+    let probeCtl;
+    if (!inKomari) probeCtl = `<button class="probe-deploy-btn" onclick="event.stopPropagation();addToKomari('${s.id}')">➕ 加入探针</button>`;
+    else if (probeOn) probeCtl = `<span class="badge badge-success badge-sm">📊 在线</span><button class="probe-mini-btn" onclick="event.stopPropagation();deployKomariAgent('${s.id}')" title="重装Agent">🔄</button>`;
+    else probeCtl = `<button class="probe-deploy-btn" onclick="event.stopPropagation();deployKomariAgent('${s.id}')">⚡ 部署探针</button>`;
+
+    // 档案优先取探针实时数据(ku)，回退到本地档案(s)——探针为真相源
+    const av = {
+      price: (ku && ku.price != null ? ku.price : s.price),
+      currency: (ku && ku.currency ? ku.currency : s.currency) || '¥',
+      billing_cycle: (ku && ku.billing_cycle ? ku.billing_cycle : s.billing_cycle),
+      expired_at: (ku && ku.expired_at ? ku.expired_at : s.expired_at),
+      traffic_limit: (ku && ku.traffic_limit ? ku.traffic_limit : s.traffic_limit)
+    };
+    const archParts = [];
+    let daysLeft = null;
+    if (av.price != null && av.price !== '') archParts.push(`${av.currency}${av.price}`);
+    if (av.billing_cycle) archParts.push(`${av.billing_cycle}天`);
+    if (av.expired_at) {
+      const expStr = String(av.expired_at);
+      daysLeft = Math.ceil((new Date(expStr).getTime() - Date.now()) / 86400000);
+      const left = daysLeft > 0 ? `剩${daysLeft}天` : '已过期';
+      archParts.push(`到期 ${expStr.slice(0,10)} (@@LEFT@@${left}@@END@@)`);
     }
+    if (av.traffic_limit) archParts.push(`流量 ${fmtBytes(Number(av.traffic_limit))}`);
+    const archText = archParts.join(' · ');
 
-    // Domain tag
-    let domainTagHtml = s.domain 
-      ? `<span class="pill-tag tag-domain">TLS: ${s.domain}</span>` 
-      : `<span class="pill-tag">ECC 自签伪装</span>`;
-
-    // Argo tag
-    let argoTagHtml = '';
-    if (s.argo_enabled) {
-      const aProto = s.argo_protocol || 'http2';
-      if (s.argo_mode === 'quick') {
-        const qDom = s.argo_domain ? escapeHtml(s.argo_domain) : '待生成 trycloudflare.com';
-        argoTagHtml = `<span class="pill-tag tag-argo">Argo Quick: ${qDom} (${aProto})</span>`;
-      } else if (s.argo_domain) {
-        argoTagHtml = `<span class="pill-tag tag-argo">Argo: ${escapeHtml(s.argo_domain)} (${aProto})</span>`;
+    // 流量条（无限流量用 ∞ 满格渐变）
+    let trafficHtml = '';
+    if (inKomari && ku) {
+      const used = ku.traffic_used != null ? Number(ku.traffic_used) : 0;
+      const limit = (s.traffic_limit && Number(s.traffic_limit)>0) ? Number(s.traffic_limit) : (ku.traffic_limit ? Number(ku.traffic_limit) : 0);
+      if (limit > 0) {
+        const p = Math.min(100, Math.round(used / limit * 100));
+        const col = p >= 90 ? '#f87171' : p >= 70 ? '#fbbf24' : '#34d399';
+        trafficHtml = `<div class="v45-traffic">
+          <div class="v45-traffic-head"><span>📊 SUM Limit</span><b style="color:${col}">${p}%</b></div>
+          <div class="v45-traffic-bar"><i style="width:${p}%;background:${col}"></i></div>
+          <div class="v45-traffic-foot"><span>${fmtBytes(used)}</span><span>/ ${fmtBytes(limit)}</span></div>
+        </div>`;
+      } else {
+        // 无限流量：满格渐变条纹 + ∞
+        trafficHtml = `<div class="v45-traffic traffic-unlimited">
+          <div class="v45-traffic-head"><span>📊 SUM Limit</span><b class="infinity">∞</b></div>
+          <div class="v45-traffic-bar"><i class="inf-bar"></i></div>
+          <div class="v45-traffic-foot"><span>${fmtBytes(used)}</span><span>/ ∞</span></div>
+        </div>`;
       }
     }
 
-    // Push status badge
-    let pushStatusHtml = '';
-    if (s.last_push_at) {
-      const pOk = s.last_push_status === 'success';
-      const pColor = pOk ? '#6ee7b7' : '#fca5a5';
-      const pIcon = pOk ? '✅' : '❌';
-      const pTitle = escapeHtml(s.last_push_msg || '');
-      pushStatusHtml = `
-        <div class="detail-row">
-          <span class="detail-label">最近推送:</span>
-          <span class="detail-value" style="color:${pColor};" title="${pTitle}">${pIcon} ${escapeHtml(s.last_push_at)}</span>
-        </div>`;
-    }
-
-    // BBR badge
-    let bbrBadgeHtml = '';
-    const bbrVal = s.bbr_info || (s.last_check_result && s.last_check_result.bbr) || '';
-    if (bbrVal && bbrVal !== 'unknown+unknown') {
-      const isBbr3 = bbrVal.includes('bbr3');
-      const isBbr = bbrVal.includes('bbr');
-      const bColor = isBbr3 ? '#67e8f9' : (isBbr ? '#6ee7b7' : 'var(--text-dim)');
-      const bBg = isBbr3 ? 'rgba(6,182,212,0.15)' : (isBbr ? 'rgba(16,185,129,0.15)' : 'rgba(255,255,255,0.05)');
-      bbrBadgeHtml = `<span class="pill-tag" style="background:${bBg}; border:1px solid ${bColor}; color:${bColor};">⚡ ${escapeHtml(bbrVal)}</span>`;
-    }
-
-    // Latency badge
-    const latencyHtml = s.latency_ms ? `<span class="badge badge-info">${s.latency_ms}ms</span>` : '';
-    // 国内探活徽章
-    let cnHtml = '';
-    if (s.cn_status) {
-      const c = s.cn_status;
-      const tip = `国内探活 ${c.checked_at || ''}｜ICMP ${c.ping_ms || '-'}ms${c.err ? '｜' + c.err : ''}`;
-      cnHtml = c.tcp_ok
-        ? `<span class="badge badge-success" title="${escapeHtml(tip)}">🇨🇳 可达 ${c.tcp_ms}ms</span>`
-        : `<span class="badge badge-danger" title="${escapeHtml(tip)}">🇨🇳 不可达</span>`;
-    }
-    // 送中检测徽章：本机原生IP + WARP出口（装了分流才显示WARP徽章）
-    let szHtml = '';
-    const szBadge = (r, prefix, tipPrefix) => {
-      if (!r) return '';
-      const lv = r.level || 'safe';
-      const label = lv === 'danger' ? '送中' : (lv === 'warn' ? '疑似送中' : '未送中');
-      const bcls = lv === 'danger' ? 'badge-danger' : (lv === 'warn' ? 'badge-warning' : 'badge-success');
-      const tip = `${tipPrefix} ${r.checked_at || ''}｜出口IP ${r.exit_ip || '-'}`;
-      return `<span class="badge ${bcls}" title="${escapeHtml(tip)}">${prefix} ${label} ${r.hits != null ? '(' + r.hits + '/' + (r.total||4) + ')' : ''}</span>`;
-    };
-    if (s.sz_status) {
-      const z = s.sz_status;
-      // 兼容旧数据：没有 native/warp 字段时用主状态
-      const nativeR = z.native || { level: z.level, hits: z.hits, total: z.total, exit_ip: z.exit_ip, checked_at: z.checked_at };
-      szHtml += szBadge(nativeR, '🏠 本机', '本机原生IP送中检测');
-      if (z.warp) szHtml += szBadge({ ...z.warp, checked_at: z.checked_at }, '🌐 WARP', 'WARP出口送中检测');
-    }
-    const osHtml = s.os_info ? `<span class="badge badge-info">${s.os_info}</span>` : '';
-
-    // Unlock summary
-    let unlockHtml = '';
-    if (s.last_check_result && s.last_check_result.unlock) {
-      const u = s.last_check_result.unlock;
-      unlockHtml = `
-        <div style="display:flex; gap:6px; margin-top:4px;">
-          <span class="badge badge-${u.openai.includes('解锁') || u.openai.includes('原生') ? 'success' : 'danger'}">OpenAI</span>
-          <span class="badge badge-${u.youtube.includes('解锁') ? 'success' : 'danger'}">YouTube</span>
-          <span class="badge badge-${u.netflix.includes('解锁') ? 'success' : 'warning'}">Netflix</span>
-        </div>
-      `;
-    }
-
-    card.innerHTML = `
-      <div class="server-card-header">
-        <div class="server-title-group">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <div class="card-drag-handle" title="按住可自由拖拽调整卡片排列顺序" onclick="event.stopPropagation();">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="8" cy="6" r="1.5"></circle>
-                <circle cx="16" cy="6" r="1.5"></circle>
-                <circle cx="8" cy="12" r="1.5"></circle>
-                <circle cx="16" cy="12" r="1.5"></circle>
-                <circle cx="8" cy="18" r="1.5"></circle>
-                <circle cx="16" cy="18" r="1.5"></circle>
-              </svg>
-            </div>
-            <label class="custom-checkbox-wrapper card-chk-wrap" onclick="event.stopPropagation();" title="勾选/取消勾选此 VPS">
-              <input type="checkbox" class="server-chk" data-id="${s.id}" ${isSelected ? 'checked' : ''} onchange="toggleServerSelect('${s.id}', this.checked)">
-              <span class="custom-checkmark"></span>
-            </label>
-            <div class="server-name">
-              ${escapeHtml(s.name || s.host)}
-              ${osHtml}
-            </div>
-          </div>
-          <div class="server-endpoint" title="点击复制 IP (${escapeHtml(s.host)})" onclick="event.stopPropagation(); copyToClipboard('${escapeHtml(s.host)}', '已复制 IP: ${escapeHtml(s.host)}')" style="margin-left: 52px;">
-            <span>${escapeHtml(s.host)}:${s.port}</span>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-          </div>
-        </div>
-        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
-          <span class="status-badge ${statusClass}">
-            <span class="status-dot"></span>
-            ${statusText}
-          </span>
-          ${latencyHtml}
-          ${cnHtml}
-          ${szHtml}
-        </div>
+    // 三指标（带具体数值）
+    const miniMetric = (label, val, detail) => `<div class="v46-metric">
+      <span class="v46-metric-label">${label}</span>
+      <div class="v46-metric-main">
+        <div class="v46-metric-bar"><i style="width:${val||0}%;background:${pc(val)}"></i></div>
+        <span class="v46-metric-detail">${detail||''}</span>
       </div>
+      <b style="color:${pc(val)}">${val==null?'-':val+'%'}</b>
+    </div>`;
+    let cpuName = ku && ku.cpu_name ? ku.cpu_name : '';
+    if (ku && (ku.cpu_cores || ku.cpu_physical_cores)) {
+      const cores = ku.cpu_cores ? ku.cpu_cores+'核' : '';
+      const physical = ku.cpu_physical_cores ? '('+ku.cpu_physical_cores+'物理核)' : '';
+      cpuName = cpuName + ' · ' + cores + physical;
+    }
+    const memDetail = (ku && ku.mem_used!=null) ? `${fmtBytes(Number(ku.mem_used))}/${fmtBytes(Number(ku.mem_total))}` : '';
+    const diskDetail = (ku && ku.disk_used!=null) ? `${fmtBytes(Number(ku.disk_used))}/${fmtBytes(Number(ku.disk_total))}` : '';
 
-      <div class="server-card-body">
-        <div class="detail-row">
-          <span class="detail-label">订阅源标签:</span>
-          <span class="detail-value text-cyan">${escapeHtml(s.tag_main || s.name)}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">端口与加速:</span>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            ${portTagHtml}
-            ${domainTagHtml}
-            ${bbrBadgeHtml}
-          </div>
-        </div>
-        ${argoTagHtml ? `
-        <div class="detail-row">
-          <span class="detail-label">隧道穿透:</span>
-          <div>${argoTagHtml}</div>
-        </div>` : ''}
-        <div class="detail-row">
-          <span class="detail-label">最近部署:</span>
-          <span class="detail-value">${s.last_deployed || '未记录'}</span>
-        </div>
-        ${pushStatusHtml}
-        ${unlockHtml ? `
-        <div class="detail-row" style="border:none; padding-bottom:0;">
-          <span class="detail-label">流媒体解锁:</span>
-          ${unlockHtml}
-        </div>` : ''}
-      </div>
-
-      <div class="server-card-actions">
-        <button class="btn btn-sm btn-primary" onclick="deploySingleServer('${s.id}')" title="部署 Sing-box 核心与节点">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-          部署
-        </button>
-        <button class="btn btn-sm btn-secondary" onclick="openCmdForSingleServer('${s.id}')" title="向此 VPS 发送任意 Shell 命令">
-          💻 命令
-        </button>
-        <button class="btn btn-sm btn-secondary" onclick="checkEnvServer('${s.id}')" title="测试 SSH 连通性、系统环境与往返延迟 (控制台查看日志)">
-          🔍 测环境
-        </button>
-        <button class="btn btn-sm btn-secondary" onclick="cnCheckServer('${s.id}')" title="从国内探针（阿里云成都）发起到该节点的 TCP/ICMP 探测，判断是否被墙">
-          🇨🇳 国内探活
-        </button>
-        <button class="btn btn-sm btn-secondary" onclick="inspectSingleServer('${s.id}')" title="检查核心服务运行状态与延迟 (控制台查看日志)">
-          🩺 巡检
-        </button>
-        <button class="btn btn-sm btn-secondary" onclick="restartSingleServer('${s.id}')" title="重启 Sing-box 服务进程 (控制台查看日志)">
-          🔄 重启
-        </button>
-        <button class="btn btn-sm btn-secondary" onclick="testUnlockServer('${s.id}')" title="测试 ChatGPT / YouTube / Netflix 解锁">
-          🧪 解锁
-        </button>
-        <button class="btn btn-sm btn-secondary" onclick="editServer('${s.id}')" title="修改配置与端口">
-          ✏️ 编辑
-        </button>
-        <button class="btn btn-sm btn-danger-ghost" onclick="uninstallSingleServer('${s.id}')" title="彻底从服务器卸载 Sing-box、证书与所有配置 (控制台查看日志)">
-          🗑️ 卸载
-        </button>
-        <button class="btn btn-sm btn-ghost" onclick="deleteServer('${s.id}')" title="仅从面板管理列表移除此 VPS (不修改服务器)">
-          ✖ 移除
-        </button>
-      </div>
+    // 详情菜单内容（次要信息收进来）
+    const tagText = [
+      s.port_mode === 'nat' && s.port_range ? `NAT ${s.port_range}` : '全端口',
+      s.domain ? `TLS ${s.domain}` : 'ECC 自签',
+      s.argo_enabled ? `Argo ${s.argo_domain||'quick'}` : '',
+      bbrLabel(s)
+    ].filter(Boolean).join(' · ');
+    const detailItems = `
+      <button class="menu-item" onclick="checkEnvServer('${s.id}')">🔍 测环境</button>
+      <button class="menu-item" onclick="cnCheckServer('${s.id}')">🇨🇳 国内探活</button>
+      <button class="menu-item" onclick="inspectSingleServer('${s.id}')">🩺 巡检</button>
+      <button class="menu-item" onclick="restartSingleServer('${s.id}')">🔄 重启 Sing-box</button>
+      <button class="menu-item" onclick="testUnlockServer('${s.id}')">🧪 解锁测试</button>
+      <button class="menu-item" onclick="openCmdForSingleServer('${s.id}')">💻 远程命令</button>
+      <button class="menu-item" onclick="refreshKomariStatus(true)">📊 刷新探针数据</button>
+      <button class="menu-item" onclick="openManualLink('${s.id}')">🔗 手动匹配探针</button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" onclick="editServer('${s.id}')">✏️ 编辑配置</button>
+      ${inKomari?`<button class="menu-item danger" onclick="removeFromKomari('${s.id}')">📊 移出探针</button>`:''}
+      <button class="menu-item danger" onclick="uninstallSingleServer('${s.id}')">🗑️ 卸载 Sing-box</button>
+      <button class="menu-item danger" onclick="deleteServer('${s.id}')">✖ 移除面板</button>
     `;
 
+    card.innerHTML = `
+      <div class="v4-head">
+        <div class="v4-head-main">
+          <div class="card-drag-handle" title="拖拽排序" onclick="event.stopPropagation();">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="6" r="1.5"></circle><circle cx="16" cy="6" r="1.5"></circle><circle cx="8" cy="12" r="1.5"></circle><circle cx="16" cy="12" r="1.5"></circle><circle cx="8" cy="18" r="1.5"></circle><circle cx="16" cy="18" r="1.5"></circle></svg>
+          </div>
+          <label class="custom-checkbox-wrapper card-chk-wrap" onclick="event.stopPropagation();">
+            <input type="checkbox" class="server-chk" data-id="${s.id}" ${isSelected?'checked':''} onchange="toggleServerSelect('${s.id}', this.checked)">
+            <span class="custom-checkmark"></span>
+          </label>
+          <div class="v4-title-wrap">
+            <div class="v4-name-line">
+              <span class="v4-name">${escapeHtml(s.name||s.host)}</span>
+            </div>
+            <div class="v4-meta-line">
+              ${badges.length?`<span class="v4-badges">${badges.join('')}</span><span class="v4-meta-dot">·</span>`:''}
+              <span class="v4-addr" title="点击复制 IP" onclick="event.stopPropagation();copyToClipboard('${escapeHtml(s.host)}','已复制 IP')">${escapeHtml(s.host)}:${s.port} <span class="v4-copy">⧉</span></span>
+              ${s.os_info?`<span class="v4-meta-dot">·</span><span class="v4-os">${escapeHtml(s.os_info)}</span>`:''}
+            </div>
+          </div>
+        </div>
+        <div class="v4-head-right">
+          <span class="status-badge ${statusClass}"><span class="status-dot"></span>${statusText}</span>
+          ${s.latency_ms?`<span class="v4-latency">${s.latency_ms}ms</span>`:''}
+        </div>
+      </div>
+
+      <div class="v46-info">
+        <div class="v46-info-line"><span class="v46-key">📋 探针</span><span class="v46-val">${escapeHtml((ku && ku.name) || s.komari_name || s.tag_main || s.name)}</span></div>
+        <div class="v46-info-line"><span class="v46-key">🔌 端口</span><span class="v46-val">${escapeHtml(tagText)}</span></div>
+      </div>
+
+      ${inKomari ? `<div class="v45-probe">
+        <div class="v45-probe-head"><span>📊 探针实时监控</span><span class="v45-probe-ctl">${probeCtl}</span></div>
+        ${miniMetric('CPU', cpuPct, cpuName)}${miniMetric('内存', memPct, memDetail)}${miniMetric('磁盘', diskPct, diskDetail)}
+        ${trafficHtml}
+        <div class="v46-extra">
+          <span>⚡ ↑${ku&&ku.net_out!=null?fmtSpeed(Number(ku.net_out)):'-'} ↓${ku&&ku.net_in!=null?fmtSpeed(Number(ku.net_in)):'-'}</span>
+          <span>🖥 负载 ${ku&&ku.load!=null?Number(ku.load).toFixed(2):'-'} · ${ku&&ku.process||'-'}进程 · ${ku&&ku.connections||'-'}连接</span>
+          <span>⏱ 在线 ${ku&&ku.uptime!=null?fmtUptime(Number(ku.uptime)):'-'}</span>
+        </div>
+      </div>` : `<div class="v4-notprobe"><span>未加入探针</span>${probeCtl}</div>`}
+
+      ${archText ? (() => {
+        let html = escapeHtml(archText);
+        const dCls = daysLeft <= 0 || daysLeft <= 7 ? 'urgent' : daysLeft <= 30 ? 'warn' : '';
+        html = html.replace('@@LEFT@@', '<span class="days-left '+dCls+'">').replace('@@END@@', '</span>');
+        return `<div class="v4-archive"><span>💰 ${html}</span><button class="arch-edit" onclick="event.stopPropagation();openArchiveModal('${s.id}')">✏️</button></div>`;
+      })() : `<button class="v4-archive-add" onclick="event.stopPropagation();openArchiveModal('${s.id}')">💰 设置档案</button>`}
+
+      <div class="v4-actions">
+        <button class="btn btn-sm btn-primary" onclick="deploySingleServer('${s.id}')">⚡ 部署</button>
+        <button class="btn btn-sm btn-secondary" onclick="openArchiveModal('${s.id}')">💰 档案</button>
+        <div class="more-wrap">
+          <button class="btn btn-sm btn-secondary more-btn" onclick="event.stopPropagation();toggleCardMenu(this)">详情 ▾</button>
+          <div class="card-menu v4-detail-menu">${detailItems}</div>
+        </div>
+      </div>
+    `;
     setupCardDragEvents(card, s.id);
     grid.appendChild(card);
   });
   updateSelectionUI();
 }
+
+function bbrLabel(s) {
+  const b = s.bbr_info || (s.last_check_result && s.last_check_result.bbr) || '';
+  return (b && b !== 'unknown+unknown') ? '⚡ ' + b : '';
+}
+
+function toggleCardMenu(btn) {
+  const menu = btn.nextElementSibling;
+  const isOpen = menu && menu.classList.contains('open');
+  document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
+  if (menu && !isOpen) menu.classList.add('open');
+}
+window.toggleCardMenu = toggleCardMenu;
+document.addEventListener('click', function(e) {
+  if (!e.target.closest('.more-wrap')) document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
+});
+
+
+function toggleCardMenu(btn) {
+  const menu = btn.nextElementSibling;
+  const isOpen = menu && menu.classList.contains('open');
+  document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
+  if (menu && !isOpen) menu.classList.add('open');
+}
+window.toggleCardMenu = toggleCardMenu;
+document.addEventListener('click', function(e) {
+  if (!e.target.closest('.more-wrap')) document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
+});
+
+
+function toggleCardMenu(btn) {
+  const menu = btn.nextElementSibling;
+  const isOpen = menu && menu.classList.contains('open');
+  document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
+  if (menu && !isOpen) menu.classList.add('open');
+}
+window.toggleCardMenu = toggleCardMenu;
+document.addEventListener('click', function(e) {
+  if (!e.target.closest('.more-wrap')) document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
+});
+
 
 // ------------------------------------------------------------------------------
 // Multi-Selection Controls
@@ -1080,8 +1296,55 @@ function cleanArgoToken(text) {
 // ------------------------------------------------------------------------------
 // Event Listeners: Search & Filters
 // ------------------------------------------------------------------------------
+
+// ==============================================================================
+// 亮/暗主题切换
+// ==============================================================================
+function applyTheme(isLight) {
+  document.body.classList.toggle('light-theme', isLight);
+  const label = document.getElementById('theme-label');
+  const icon = document.getElementById('theme-icon');
+  if (label) label.textContent = isLight ? '暗色' : '亮色';
+  if (icon) {
+    // 亮色主题下显示月亮(切到暗色)，暗色主题下显示太阳(切到亮色)
+    icon.innerHTML = isLight
+      ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
+      : '<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>';
+  }
+}
+function toggleTheme() {
+  const isLight = !document.body.classList.contains('light-theme');
+  applyTheme(isLight);
+  try { localStorage.setItem('vps_cm_theme', isLight ? 'light' : 'dark'); } catch(e) {}
+}
+window.toggleTheme = toggleTheme;
+// 初始化主题（默认亮色）
+try {
+  const saved = localStorage.getItem('vps_cm_theme');
+  applyTheme(saved ? saved === 'light' : true);
+} catch(e) { applyTheme(true); }
+
+// Header 下拉菜单切换（工具菜单）
+function toggleHdrDropdown(btn) {
+  const menu = btn.nextElementSibling;
+  if (!menu) return;
+  const willOpen = !menu.classList.contains('show');
+  document.querySelectorAll('.hdr-dropdown.show').forEach(m => m.classList.remove('show'));
+  if (willOpen) menu.classList.add('show');
+}
+window.toggleHdrDropdown = toggleHdrDropdown;
+document.addEventListener('click', function(e) {
+  if (!e.target.closest('.dropdown-wrapper')) {
+    document.querySelectorAll('.hdr-dropdown.show').forEach(m => m.classList.remove('show'));
+  }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   loadConfig();
+  // Komari: 自动加载配置+探针状态，并每60秒静默刷新
+  loadKomariConfig();
+  setTimeout(() => refreshKomariStatus(true), 800);
+  setInterval(() => refreshKomariStatus(true), 10000);
 
   // Search input & clear button
   const searchInput = document.getElementById('search-input');
