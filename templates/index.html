@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="/static/favicon.png?v=3" sizes="64x64">
   <link rel="apple-touch-icon" href="/static/favicon.png?v=3">
   <meta name="description" content="多 VPS 集群一键批量部署 Sing-box 核心协议 (Reality/Hy2/TUIC/Argo)，支持 NAT 端口池定制、CF DNS-01 证书自动化与流媒体巡检控制台。">
-  <link rel="stylesheet" href="/static/css/app-v2.css?v=20261204f">
+  <link rel="stylesheet" href="/static/css/app-v2.css?v=20261204g">
   <link rel="stylesheet" href="/static/css/liquid-theme.css?v=20261204b">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -103,6 +103,55 @@
 
     <!-- Main Content Body -->
     <main class="app-main">
+      <!-- 资产概览条：总价值/即将到期/月均支出/单机成本 -->
+      <section class="asset-overview" id="asset-overview">
+        <div class="asset-item asset-primary">
+          <div class="asset-icon">💰</div>
+          <div class="asset-body">
+            <span class="asset-label">集群总价值</span>
+            <span class="asset-value" id="asset-total">--</span>
+            <span class="asset-sub" id="asset-total-sub">按汇率折算人民币</span>
+          </div>
+        </div>
+        <div class="asset-item" id="asset-expire-item" style="cursor:pointer;" onclick="toggleExpirePanel()" title="点击查看即将到期明细">
+          <div class="asset-icon">📅</div>
+          <div class="asset-body">
+            <span class="asset-label">即将到期</span>
+            <span class="asset-value" id="asset-expiring">--</span>
+            <span class="asset-sub" id="asset-expiring-sub">30天内 · 点击查看</span>
+          </div>
+        </div>
+        <div class="asset-item">
+          <div class="asset-icon">📊</div>
+          <div class="asset-body">
+            <span class="asset-label">月均支出</span>
+            <span class="asset-value" id="asset-monthly">--</span>
+            <span class="asset-sub">按账单周期折算 ¥/月</span>
+          </div>
+        </div>
+        <div class="asset-item">
+          <div class="asset-icon">🖥️</div>
+          <div class="asset-body">
+            <span class="asset-label">平均单机成本</span>
+            <span class="asset-value" id="asset-avg">--</span>
+            <span class="asset-sub" id="asset-avg-sub">--</span>
+          </div>
+        </div>
+        <div class="asset-item">
+          <div class="asset-icon">⚠️</div>
+          <div class="asset-body">
+            <span class="asset-label">7天内到期</span>
+            <span class="asset-value" id="asset-urgent">--</span>
+            <span class="asset-sub">需尽快续费</span>
+          </div>
+        </div>
+      </section>
+      <!-- 即将到期明细面板 -->
+      <section class="expire-detail" id="expire-detail" style="display:none;">
+        <div class="expire-detail-head"><span>📅 即将到期 VPS 明细（90天内）</span><span class="expire-close" onclick="toggleExpirePanel()">✕ 收起</span></div>
+        <div class="expire-list" id="expire-list"></div>
+      </section>
+
       <!-- Status Stats Grid -->
       <section class="stats-grid">
         <div class="stat-card">
@@ -1183,7 +1232,7 @@
     </div>
   </aside>
 
-  <script src="/static/js/app-v2.js?v=20261204f"></script>
+  <script src="/static/js/app-v2.js?v=20261204g"></script>
 
   <!-- 送中检测模态框 -->
   <div id="modal-sendzhong" class="modal-backdrop" style="display:none;">
