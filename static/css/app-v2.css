@@ -2865,6 +2865,7 @@ body.light-theme .app-header {
 .isp-row .isp-bar .isp-fill.timeout { background: repeating-linear-gradient(90deg,#f87171 0,#f87171 4px,transparent 4px,transparent 7px); }
 .isp-row .isp-ms { width: 52px; text-align: right; flex-shrink: 0; color: #93c5fd; }
 .isp-row .isp-loss { width: 34px; text-align: right; flex-shrink: 0; color: #64748b; }
+.isp-row .isp-loss.isp-loss-warn { color: #fbbf24; font-weight: 600; }
 body.light-theme .isp-latency-block { background: #f0f9ff; border-color: #bae6fd; }
 body.light-theme .isp-latency-title { color: #0369a1; }
 body.light-theme .isp-row .isp-name { color: #475569; }
