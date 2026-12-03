@@ -1,0 +1,287 @@
+/* ==========================================================================
+   VPS CLUSTER MANAGER — LIQUID CONSOLE v2 (complete visual overhaul)
+   liquid-design-system v4.0 | 深色主键 + 青蓝发光 + 玻璃拟物
+   覆盖旧 app-v2.css 的视觉属性; 不改HTML/JS结构
+   ========================================================================== */
+
+/* ---------- 0. 设计令牌 ---------- */
+:root {
+  --lc-bg:        #070c17;
+  --lc-bg-2:      #0b1324;
+  --lc-panel:     rgba(16, 27, 48, .62);
+  --lc-panel-2:   rgba(21, 34, 60, .75);
+  --lc-line:      rgba(120, 180, 255, .14);
+  --lc-line-hi:   rgba(90, 220, 255, .42);
+  --lc-text:      #e8f2ff;
+  --lc-text-2:    #9fb3d1;
+  --lc-text-3:    #6d84a8;
+  --lc-cyan:      #22d3ee;
+  --lc-blue:      #3b82f6;
+  --lc-violet:    #a78bfa;
+  --lc-green:     #34d399;
+  --lc-amber:     #fbbf24;
+  --lc-red:       #fb7185;
+  --lc-radius:    20px;
+  --lc-radius-sm: 12px;
+  --lc-blur:      28px;
+  --lc-glow:      0 0 0 1px rgba(34,211,238,.18), 0 18px 50px rgba(0,0,0,.5);
+}
+
+/* ---------- 1. 页面底色: 深空 + 光斑 + 网格 ---------- */
+body.dark-theme {
+  background-color: var(--lc-bg) !important;
+  background-image:
+    radial-gradient(ellipse 70% 45% at 12% -5%,  rgba(34,211,238,.16) 0%, transparent 60%),
+    radial-gradient(ellipse 60% 40% at 92% 8%,   rgba(99,102,241,.18) 0%, transparent 62%),
+    radial-gradient(ellipse 55% 40% at 50% 100%, rgba(16,185,129,.10) 0%, transparent 65%),
+    linear-gradient(180deg, #070c17 0%, #0a1120 100%) !important;
+  background-attachment: fixed !important;
+}
+/* 亮色主题: 冷白 + 青蓝柔光 */
+body.light-theme {
+  background-color: #eaf1fb !important;
+  background-image:
+    radial-gradient(ellipse 65% 42% at 10% -2%, rgba(56,189,248,.28) 0%, transparent 60%),
+    radial-gradient(ellipse 55% 38% at 92% 6%,  rgba(129,140,248,.22) 0%, transparent 62%),
+    linear-gradient(180deg, #eef4fd 0%, #e6eefb 100%) !important;
+  background-attachment: fixed !important;
+}
+
+/* ---------- 2. 顶栏: 玻璃 + 底部发光带 ---------- */
+.app-header {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 100 !important;
+  backdrop-filter: blur(24px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(160%) !important;
+  border-bottom: 1px solid var(--lc-line) !important;
+  box-shadow: 0 1px 0 rgba(255,255,255,.04), 0 12px 40px rgba(0,0,0,.35) !important;
+}
+body:not(.light-theme) .app-header { background: rgba(9,16,30,.78) !important; }
+body.light-theme .app-header {
+  background: rgba(255,255,255,.78) !important;
+  box-shadow: 0 1px 0 rgba(255,255,255,.9), 0 12px 36px rgba(15,23,42,.08) !important;
+}
+/* 顶栏底部青色光带 */
+.app-header::after {
+  content: '' !important;
+  position: absolute !important;
+  left: 0; right: 0; bottom: -1px !important;
+  height: 1px !important;
+  background: linear-gradient(90deg, transparent, rgba(34,211,238,.55), rgba(59,130,246,.5), transparent) !important;
+  pointer-events: none !important;
+}
+.header-brand [class*=sub], .header-brand div { white-space: nowrap !important; }
+
+/* 顶栏按钮: 统一玻璃胶囊 */
+.header-actions .btn {
+  border-radius: 10px !important;
+  border: 1px solid var(--lc-line) !important;
+  transition: all .18s ease !important;
+}
+.header-actions .btn:hover {
+  border-color: var(--lc-line-hi) !important;
+  box-shadow: 0 0 18px rgba(34,211,238,.2) !important;
+  transform: translateY(-1px) !important;
+}
+
+/* ---------- 3. 统计卡: 发光数字 + 渐变图标底座 ---------- */
+.stat-card {
+  position: relative !important;
+  isolation: isolate !important;
+  overflow: hidden !important;
+  border-radius: var(--lc-radius) !important;
+  backdrop-filter: blur(20px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(150%) !important;
+  transition: transform .22s ease, box-shadow .22s ease !important;
+}
+.stat-card::before {
+  content: '' !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: inherit !important;
+  padding: 1px !important;
+  background: linear-gradient(135deg, rgba(34,211,238,.5), rgba(167,139,250,.35), transparent 70%) !important;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+  -webkit-mask-composite: xor !important;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+  mask-composite: exclude !important;
+  pointer-events: none !important;
+  z-index: 3 !important;
+}
+.stat-card > * { position: relative !important; z-index: 4 !important; }
+.stat-card:hover { transform: translateY(-3px) !important; }
+body:not(.light-theme) .stat-card {
+  background: var(--lc-panel) !important;
+  border: 1px solid var(--lc-line) !important;
+  box-shadow: 0 14px 40px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.06) !important;
+}
+body.light-theme .stat-card {
+  background: rgba(255,255,255,.75) !important;
+  border: 1px solid rgba(255,255,255,.9) !important;
+  box-shadow: 0 14px 40px rgba(15,23,42,.09), inset 0 1px 0 rgba(255,255,255,.95) !important;
+}
+/* 统计数字发光 */
+.stat-card [class*=value], .stat-card .stat-value, .stat-card strong,
+.stat-card [class*=num] {
+  text-shadow: 0 0 22px rgba(34,211,238,.32) !important;
+  font-variant-numeric: tabular-nums !important;
+}
+
+/* ---------- 4. 工具栏/命令面板: 玻璃层 ---------- */
+.toolbar-section, .selection-toolbar, .cmd-bar-card, .server-grid-container > section {
+  border-radius: var(--lc-radius) !important;
+  backdrop-filter: blur(18px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+}
+body:not(.light-theme) .toolbar-section,
+body:not(.light-theme) .selection-toolbar,
+body:not(.light-theme) .cmd-bar-card {
+  background: var(--lc-panel) !important;
+  border: 1px solid var(--lc-line) !important;
+  box-shadow: 0 10px 32px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.05) !important;
+}
+body.light-theme .toolbar-section,
+body.light-theme .selection-toolbar,
+body.light-theme .cmd-bar-card {
+  background: rgba(255,255,255,.76) !important;
+  border: 1px solid rgba(255,255,255,.9) !important;
+  box-shadow: 0 10px 32px rgba(15,23,42,.07), inset 0 1px 0 rgba(255,255,255,.95) !important;
+}
+
+/* ---------- 5. 服务器卡片: 液态玻璃主体 (彻底重做) ---------- */
+.server-card {
+  position: relative !important;
+  isolation: isolate !important;
+  border-radius: var(--lc-radius) !important;
+  backdrop-filter: blur(var(--lc-blur)) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(var(--lc-blur)) saturate(165%) !important;
+  transition: transform .25s cubic-bezier(.2,.8,.2,1), box-shadow .25s ease, border-color .25s ease !important;
+}
+/* 色散彩边 */
+.server-card::before {
+  content: '' !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: inherit !important;
+  padding: 1.5px !important;
+  background: conic-gradient(from 200deg,
+    rgba(34,211,238,.85), rgba(59,130,246,.6), rgba(167,139,250,.7),
+    rgba(52,211,153,.5), rgba(34,211,238,.85)) !important;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+  -webkit-mask-composite: xor !important;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+  mask-composite: exclude !important;
+  opacity: .55 !important;
+  pointer-events: none !important;
+  z-index: 3 !important;
+  transition: opacity .25s ease !important;
+}
+/* 顶部受光高光 + 斜向光泽 */
+.server-card::after {
+  content: '' !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: inherit !important;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.10) 0%, transparent 18%),
+    linear-gradient(135deg, rgba(255,255,255,.07) 0%, transparent 40%) !important;
+  pointer-events: none !important;
+  z-index: 2 !important;
+}
+.server-card > * { position: relative !important; z-index: 4 !important; }
+body:not(.light-theme) .server-card {
+  background: var(--lc-panel-2) !important;
+  border: 1px solid var(--lc-line) !important;
+  box-shadow: 0 16px 44px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.07) !important;
+}
+body.light-theme .server-card {
+  background: rgba(255,255,255,.78) !important;
+  border: 1px solid rgba(255,255,255,.92) !important;
+  box-shadow: 0 16px 44px rgba(15,23,42,.10), inset 0 1px 0 rgba(255,255,255,.98) !important;
+}
+body.light-theme .server-card::after {
+  background: linear-gradient(180deg, rgba(255,255,255,.6) 0%, transparent 22%) !important;
+}
+/* 选中态: 青色充能 */
+body:not(.light-theme) .server-card.selected {
+  border-color: rgba(34,211,238,.7) !important;
+  box-shadow: 0 0 0 1px rgba(34,211,238,.4), 0 18px 50px rgba(34,211,238,.2), inset 0 0 30px rgba(34,211,238,.1) !important;
+}
+body.light-theme .server-card.selected {
+  border-color: rgba(14,165,233,.65) !important;
+  box-shadow: 0 0 0 1px rgba(14,165,233,.3), 0 18px 50px rgba(14,165,233,.2) !important;
+}
+.server-card:hover {
+  transform: translateY(-4px) !important;
+  border-color: var(--lc-line-hi) !important;
+  box-shadow: 0 24px 60px rgba(0,0,0,.5), 0 0 30px rgba(34,211,238,.12) !important;
+}
+.server-card:hover::before { opacity: .9 !important; }
+
+/* ---------- 6. 卡片内部: 层次分区 ---------- */
+.ch-head {
+  background: linear-gradient(180deg, rgba(255,255,255,.045), transparent) !important;
+  border-radius: var(--lc-radius) var(--lc-radius) 0 0 !important;
+}
+body.light-theme .ch-head { background: linear-gradient(180deg, rgba(255,255,255,.45), transparent) !important; }
+.ch-name {
+  color: var(--lc-text) !important;
+  text-shadow: 0 0 16px rgba(232,242,255,.12) !important;
+}
+body.light-theme .ch-name { color: #0f172a !important; text-shadow: none !important; }
+.ch-addr { color: var(--lc-text-2) !important; font-family: "JetBrains Mono", monospace !important; }
+body.light-theme .ch-addr { color: #475569 !important; }
+.ch-latency { font-family: 'JetBrains Mono', monospace !important; font-variant-numeric: tabular-nums !important; }
+/* 监控区淡色底 */
+.v45-probe, .v46-info {
+  background: rgba(6, 12, 24, .28) !important;
+  border-top: 1px solid var(--lc-line) !important;
+  border-radius: 0 0 var(--lc-radius-sm) var(--lc-radius-sm) !important;
+}
+body.light-theme .v45-probe, body.light-theme .v46-info {
+  background: rgba(241,245,251,.7) !important;
+}
+/* 进度条发光 */
+.v4-metric-bar, .metric-bar {
+  box-shadow: inset 0 0 6px rgba(0,0,0,.35) !important;
+}
+.v4-metric-bar i, .metric-bar i { box-shadow: 0 0 10px currentColor !important; }
+
+/* ---------- 7. 状态徽章: 发光点 ---------- */
+.status-dot { box-shadow: 0 0 10px currentColor !important; }
+.status-badge.online { box-shadow: 0 0 14px rgba(52,211,153,.25) !important; }
+
+/* ---------- 8. 滚动条: 融入暗色 ---------- */
+::-{webkit-scrollbar  width: 10px !important; height: 10px !important; }
+::-webkit-scrollbar-track { background: rgba(7,12,23,.5) !important; }
+::-webkit-scrollbar-thumb {
+  background: rgba(34,211,238,.28) !important;
+  border-radius: 10px !important;
+  border: 2px solid transparent !important;
+  background-clip: padding-box !important;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(34,211,238,.5) !important; background-clip: padding-box !important; }
+
+/* ---------- 9. 按钮/输入: 统一新语言 ---------- */
+.btn { border-radius: 10px !important; }
+input, select, textarea { border-radius: 10px !important; }
+
+/* ---------- 10. 窄屏适配 ---------- */
+@media (max-width: 1200px) {
+  .app-header { flex-wrap: wrap !important; height: auto !important; min-height: 64px !important; }
+  .header-actions { flex-wrap: wrap !important; max-width: 100% !important; justify-content: flex-end !important; }
+}
+
+/* ---------- 11. 无障碍降级 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .stat-card, .server-card { transition: none !important; }
+  .stat-card:hover{, .server-card:hover  transform: none !important; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .app-header, .stat-card, .server-card, .toolbar-section, .selection-toolbar, .cmd-bar-card {
+    backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  }
+  body:not(.light-theme) .stat-card, body:not(.light-theme) .server-card { background: rgba(12,20,36,.97) !important; }
+body.light-theme .stat-card, body.light-theme .server-card { background: rgba(255,255,255,.98) !important; }
+}

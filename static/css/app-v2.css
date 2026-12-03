@@ -2665,3 +2665,207 @@ body.light-theme .server-card.selected {
 .server-card .v46-info { background: transparent !important; }
 body.light-theme .server-card .v45-traffic,
 body.light-theme .server-card .v4-archive { background: rgba(255,255,255,0.5) !important; }
+/* ==========================================================================
+   LIQUID GLASS REDESIGN v20261204 — liquid-design-system v4.0 落地
+   表面: Monitor/Dashboard | 保密度·对比度优先·状态语义清晰
+   Glisse配方: 色散彩边 + rim shine + 内部光泽 + 强磨砂 + squircle
+   ========================================================================== */
+:root {
+  --lg-blur: 24px;
+  --lg-sat: 170%;
+  --lg-radius: 18px;
+  --lg-disp: 0.9;                 /* Dashboard克制: 色散降低,不喧宾夺主 */
+  --lg-rim: 0.85;
+  --lg-tint-dark: rgba(20, 30, 50, 0.55);
+  --lg-tint-light: rgba(255, 255, 255, 0.72);
+  --lg-accent: 6, 182, 212;       /* cyan */
+  --lg-lat-mid: 245, 158, 11;     /* >500ms 橙 */
+  --lg-lat-high: 244, 63, 94;     /* >1000ms 红 */
+}
+
+/* --- 1. 副标题孤字修复 (基线问题#1) --- */
+.header-brand, .header-brand div, .header-subtitle, .brand-subtitle {
+  white-space: nowrap !important;
+}
+.header-brand [class*="sub"] { white-space: nowrap !important; }
+
+/* --- 2. 页面光斑背景加强 (玻璃下面要有东西) --- */
+body:not(.light-theme) {
+  background-color: #0b1120 !important;
+  background-image:
+    radial-gradient(at 8% 4%, rgba(6,182,212,0.20) 0px, transparent 38%),
+    radial-gradient(at 92% 14%, rgba(99,102,241,0.18) 0px, transparent 42%),
+    radial-gradient(at 50% 96%, rgba(16,185,129,0.10) 0px, transparent 48%) !important;
+  background-attachment: fixed !important;
+}
+body.light-theme {
+  background-color: #eaf2fb !important;
+  background-image:
+    radial-gradient(at 10% 2%, rgba(56,189,248,0.28) 0px, transparent 38%),
+    radial-gradient(at 88% 16%, rgba(129,140,248,0.22) 0px, transparent 40%),
+    radial-gradient(at 55% 92%, rgba(52,211,153,0.16) 0px, transparent 46%) !important;
+  background-attachment: fixed !important;
+}
+
+/* --- 3. 服务器卡片: 液态玻璃 --- */
+.server-card {
+  position: relative !important;
+  isolation: isolate !important;
+  border-radius: var(--lg-radius) !important;
+  transition: transform .25s cubic-bezier(.2,.8,.2,1), box-shadow .25s ease !important;
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) !important;
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) !important;
+}
+body:not(.light-theme) .server-card {
+  background: var(--lg-tint-dark) !important;
+  border: 1px solid rgba(255,255,255,.14) !important;
+  box-shadow:
+    0 12px 36px rgba(0,0,0,.40),
+    inset 0 1px 0 rgba(255,255,255,.26),
+    inset 0 -1px 0 rgba(255,255,255,.05),
+    inset 1px 0 0 rgba(255,255,255,.08),
+    inset -1px 0 0 rgba(255,255,255,.08) !important;
+}
+body.light-theme .server-card {
+  background: var(--lg-tint-light) !important;
+  border: 1px solid rgba(255,255,255,.85) !important;
+  box-shadow:
+    0 10px 32px rgba(15,23,42,.10),
+    inset 0 1px 0 rgba(255,255,255,.95),
+    inset 0 -1px 0 rgba(255,255,255,.45),
+    inset 1px 0 0 rgba(255,255,255,.6),
+    inset -1px 0 0 rgba(255,255,255,.6) !important;
+}
+body:not(.light-theme) .server-card.selected {
+  border-color: rgba(var(--lg-accent),.6) !important;
+  box-shadow: 0 12px 40px rgba(var(--lg-accent),.22), 0 0 0 1px rgba(var(--lg-accent),.28), inset 0 0 24px rgba(var(--lg-accent),.10) !important;
+}
+body.light-theme .server-card.selected {
+  border-color: rgba(37,99,235,.55) !important;
+  box-shadow: 0 12px 40px rgba(37,99,235,.18), 0 0 0 1px rgba(37,99,235,.2), inset 0 1px 0 rgba(255,255,255,.95) !important;
+}
+.server-card:hover { transform: translateY(-3px) !important; }
+
+/* 色散彩边: conic-gradient + mask, Dashboard降低强度 */
+.server-card::before {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: inherit !important;
+  padding: 1.4px !important;
+  background: conic-gradient(from 210deg, rgba(var(--lg-accent),.7), rgba(139,92,246,.6), rgba(16,185,129,.5), rgba(var(--lg-accent),.7)) !important;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+  -webkit-mask-composite: xor !important;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+  mask-composite: exclude !important;
+  opacity: calc(.45 * var(--lg-disp)) !important;
+  pointer-events: none !important;
+  z-index: 3 !important;
+}
+/* 内部斜向光泽 */
+.server-card::after {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: inherit !important;
+  background: linear-gradient(135deg, rgba(255,255,255,.14) 0%, rgba(255,255,255,.04) 24%, transparent 46%) !important;
+  pointer-events: none !important;
+  z-index: 2 !important;
+  opacity: var(--lg-rim) !important;
+}
+body.light-theme .server-card::after {
+  background: linear-gradient(135deg, rgba(255,255,255,.5) 0%, rgba(255,255,255,.14) 26%, transparent 50%) !important;
+}
+.server-card > * { position: relative !important; z-index: 4 !important; }
+
+/* --- 4. 统计卡 & 顶栏: 轻玻璃 --- */
+.stat-card, .tool-section, .server-grid-container > section, .cmd-bar-card, .selection-toolbar {
+  backdrop-filter: blur(16px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(150%) !important;
+  border-radius: 16px !important;
+}
+body:not(.light-theme) .stat-card {
+  background: rgba(20,30,50,.55) !important;
+  border: 1px solid rgba(255,255,255,.12) !important;
+  box-shadow: 0 8px 28px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.16) !important;
+}
+body.light-theme .stat-card {
+  background: rgba(255,255,255,.72) !important;
+  border: 1px solid rgba(255,255,255,.9) !important;
+  box-shadow: 0 8px 28px rgba(15,23,42,.08), inset 0 1px 0 rgba(255,255,255,.95) !important;
+}
+.app-header {
+  backdrop-filter: blur(20px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(160%) !important;
+}
+body:not(.light-theme) .app-header {
+  background: rgba(15,23,42,.6) !important;
+  border-bottom: 1px solid rgba(255,255,255,.1) !important;
+  box-shadow: inset 0 -1px 0 rgba(255,255,255,.05), 0 8px 30px rgba(0,0,0,.2) !important;
+}
+body.light-theme .app-header {
+  background: rgba(255,255,255,.68) !important;
+  border-bottom: 1px solid rgba(255,255,255,.85) !important;
+  box-shadow: inset 0 -1px 0 rgba(255,255,255,.9), 0 8px 30px rgba(15,23,42,.06) !important;
+}
+
+/* --- 5. 延迟阈值配色 (基线问题#4: >500橙, >1000红) --- */
+.v4-latency, .ch-latency, [class*="latency"] {
+  font-variant-numeric: tabular-nums !important;
+}
+
+/* --- 6. 无障碍降级 --- */
+@media (prefers-reduced-motion: reduce) {
+  .server-card { transition: none !important; }
+  .server-card:hover { transform: none !important; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .server-card, .stat-card, .app-header{  backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  body:not(.light-theme) .server-card { background: rgba(18,26,44,.96) !important; }
+  body.light-theme .server-card { background: rgba(255,255,255,.97) !important; }
+}
+
+
+/* --- 7. 顶栏窄屏溢出修复 (Taste 1024档 FAIL) --- */
+@media (max-width: 1200px) {
+  .app-header { flex-wrap: wrap !important; height: auto !important; min-height: 64px !important; }
+  .header-actions { flex-wrap: wrap !important; max-width: 100% !important; justify-content: flex-end !important; }
+}
+
+/* ===== 三网延迟显示 (成都电信/联通/移动) ===== */
+.isp-latency-block {
+  margin: 6px 0 2px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(6,182,212,0.05);
+  border: 1px solid rgba(6,182,212,0.14);
+}
+.isp-latency-title {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 10px; color: #67e8f9; margin-bottom: 5px; font-weight: 600;
+}
+.isp-latency-title .isp-refresh {
+  cursor: pointer; color: #94a3b8; font-size: 10px; font-weight: 400;
+}
+.isp-latency-title .isp-refresh:hover { color: #22d3ee; }
+.isp-rows { display: flex; flex-direction: column; gap: 4px; }
+.isp-row {
+  display: flex; align-items: center; gap: 7px; font-size: 10px;
+  font-family: 'JetBrains Mono', monospace;
+}
+.isp-row .isp-name { width: 26px; flex-shrink: 0; color: #cbd5e1; }
+.isp-row .isp-status { width: 40px; flex-shrink: 0; font-weight: 600; }
+.isp-row .isp-status.ok { color: #34d399; }
+.isp-row .isp-status.timeout { color: #f87171; }
+.isp-row .isp-bar {
+  flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.06); overflow: hidden;
+}
+.isp-row .isp-bar .isp-fill { height: 100%; border-radius: 2px; }
+.isp-row .isp-bar .isp-fill.ok { background: linear-gradient(90deg,#34d399,#22d3ee); }
+.isp-row .isp-bar .isp-fill.timeout { background: repeating-linear-gradient(90deg,#f87171 0,#f87171 4px,transparent 4px,transparent 7px); }
+.isp-row .isp-ms { width: 52px; text-align: right; flex-shrink: 0; color: #93c5fd; }
+.isp-row .isp-loss { width: 34px; text-align: right; flex-shrink: 0; color: #64748b; }
+body.light-theme .isp-latency-block { background: #f0f9ff; border-color: #bae6fd; }
+body.light-theme .isp-latency-title { color: #0369a1; }
+body.light-theme .isp-row .isp-name { color: #475569; }
+body.light-theme .isp-row .isp-ms { color: #1d4ed8; }
