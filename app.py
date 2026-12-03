@@ -1492,12 +1492,163 @@ def index():
 # ------------------------------------------------------------------------------
 # Routes: Config Management
 # ------------------------------------------------------------------------------
+
+
+# ------------------------------------------------------------------------------
+# 自动三重检测（送中 / CN可达 / 成都三网）—— 纯内存缓存，每10分钟一轮
+# 结果只存 AUTO_STATUS 内存字典，注入 /api/config 返回给面板展示，不写任何数据文件。
+# ------------------------------------------------------------------------------
+AUTO_STATUS = {}            # {server_id: {sz_status, cn_status, isp_status, updated_at}}
+AUTO_STATUS_LOCK = threading.RLock()
+AUTO_INTERVAL_SEC = 600     # 10分钟
+AUTO_DAILY_SEC = 86400      # 24小时（送中+CN可达）
+
+# 送中检测 probe 脚本（与手动检测同一份）
+SZ_PROBE = 'echo IyEvdXNyL2Jpbi9lbnYgYmFzaAojIOmAgeS4reWPjOWHuuWPo+aOoua1i++8muacrOacuuWOn+eUnyArIFdBUlDvvIjoo4XkuobliIbmtYHmiY3mtYt3YXJw77yJCiMg6L6T5Ye6OiBOQVRJVkV8aXB8Z3xnbXxuYnx5ICDlkowgIFdBUlB8aXB8Z3xnbXxuYnx5ClAoKXsKICBUPSIkMSI7IHNoaWZ0CiAgSVA9JCgiJEAiIC1tIDEwIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCkKICBHPSQoIiRAIiAtbSAxMiAtbyAvZGV2L251bGwgLXcgJyV7cmVkaXJlY3RfdXJsfScgaHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgR009JCgiJEAiIC1tIDEyIC1BICdNb3ppbGxhLzUuMCAoaVBob25lOyBDUFUgaVBob25lIE9TIDE4XzAgbGlrZSBNYWMgT1MgWCkgQXBwbGVXZWJLaXQvNjA1LjEuMTUnIC1vIC9kZXYvbnVsbCAtdyAnJXtyZWRpcmVjdF91cmx9JyBodHRwczovL3d3dy5nb29nbGUuY29tLyAyPi9kZXYvbnVsbCkKICBOQj0kKCIkQCIgLUwgLW0gMTUgLW8gL2Rldi9udWxsIC13ICcle3VybF9lZmZlY3RpdmV9JyBodHRwczovL25vdGVib29rbG0uZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgWT0kKCIkQCIgLUwgLW0gMTUgJ2h0dHBzOi8vd3d3LnlvdXR1YmUuY29tL3JlZD9obD1lbicgMj4vZGV2L251bGwgfCBncmVwIC1pbyAnbm90IGF2YWlsYWJsZSBpbiB5b3VyIGNvdW50cnknIHwgaGVhZCAtMSkKICBlY2hvICIke1R9fCR7SVB9fCR7R318JHtHTX18JHtOQn18JHtZfSIKfQpQIE5BVElWRSBjdXJsIC00IC1zCmlmIGlwIGxpbmsgc2hvdyB3YXJwID4vZGV2L251bGwgMj4mMSAmJiBncmVwIC1xICcidGFnIjogIndhcnAtb3V0JyIgL2V0Yy9zaW5nLWJveC9jb25maWcuanNvbiAyPi9kZXYvbnVsbDsgdGhlbgogIFAgV0FSUCBjdXJsIC00IC1zIC0taW50ZXJmYWNlIHdhcnAKZmkK | base64 -d | bash'
+
+
+def _sz_judge(fields):
+    ip_, g_, gm_, nb_, y_ = (list(fields) + [""] * 5)[:5]
+    gs = bool(g_ and ("google.com.hk" in g_ or "google.cn" in g_ or "google.com.tw" in g_) and "hkredirect" in g_)
+    gms = bool(gm_ and ("google.cn" in gm_ or "google.com.hk" in gm_))
+    nbs = bool(nb_ and "location=unsupported" in nb_)
+    ys = bool(y_ and "not available in your country" in y_.lower())
+    detail = [{"name": "Google跳转", "sent": gs, "value": (g_ or "-")[:120]},
+              {"name": "iPhone跳转", "sent": gms, "value": (gm_ or "-")[:120]},
+              {"name": "NotebookLM", "sent": nbs, "value": (nb_ or "-")[:120]},
+              {"name": "YouTube", "sent": ys, "value": "受限" if ys else "正常"}]
+    hits = sum(1 for d in detail if d["sent"])
+    if hits >= 2:
+        verdict, level = "确认送中", "danger"
+    elif hits == 1:
+        verdict, level = "疑似送中", "warn"
+    else:
+        verdict, level = "未送中", "safe"
+    return {"verdict": verdict, "level": level, "hits": hits, "total": 4,
+            "exit_ip": ip_, "detail": detail}
+
+
+def sendzhong_status_one(server):
+    """返回送中sz_status(与手动检测同结构)，失败返回None"""
+    runner = SSHRunner(server.get("host"), server.get("port", 22),
+                       server.get("user") or "root", server.get("password", ""),
+                       server.get("private_key", ""), timeout=12)
+    try:
+        runner.connect()
+        code, out = runner.run_cmd(SZ_PROBE, timeout=150)
+        runner.close()
+        native_line = warp_line = ""
+        for ln in out.splitlines():
+            ln = ln.strip()
+            if ln.startswith("NATIVE|"):
+                native_line = ln
+            elif ln.startswith("WARP|"):
+                warp_line = ln
+        if not native_line:
+            return None
+        native = _sz_judge(native_line.split("|")[1:6])
+        warp = _sz_judge(warp_line.split("|")[1:6]) if warp_line and any(warp_line.split("|")[1:6]) else None
+        main = warp if warp else native
+        return {
+            "verdict": main["verdict"], "level": main["level"], "hits": main["hits"], "total": 4,
+            "exit_ip": main["exit_ip"], "probe_mode": "split" if warp else "native",
+            "google_url": "", "google_sent": False, "iphone_sent": False,
+            "notebooklm_sent": False, "youtube_sent": False, "detail": main["detail"],
+            "native": native, "warp": warp,
+            "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    except Exception:
+        try: runner.close()
+        except Exception: pass
+        return None
+
+
+def _auto_update(sid, key, value):
+    """逐字段更新内存状态（不同频率的线程互不覆盖）"""
+    with AUTO_STATUS_LOCK:
+        if sid not in AUTO_STATUS:
+            AUTO_STATUS[sid] = {}
+        AUTO_STATUS[sid][key] = value
+        AUTO_STATUS[sid]["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def background_auto_isp():
+    """后台守护：每10分钟对全部VPS跑【成都三网】检测，仅更新 isp_status（内存）"""
+    time.sleep(20)  # 启动后错峰
+    while True:
+        try:
+            servers = load_config().get("servers", [])
+            if servers:
+                from concurrent.futures import ThreadPoolExecutor as _TPE
+                def one(srv):
+                    try:
+                        return str(srv.get("id")), isp_ping_server(srv)
+                    except Exception:
+                        return str(srv.get("id")), None
+                with _TPE(max_workers=min(8, len(servers))) as ex:
+                    for sid, res in ex.map(one, servers):
+                        _auto_update(sid, "isp_status", res)
+                print("[auto-isp] round done: " + str(len(servers)) + " servers @ " +
+                      time.strftime("%H:%M:%S"), flush=True)
+        except Exception as e:
+            print("[auto-isp] error: " + str(e)[:120], flush=True)
+        time.sleep(AUTO_INTERVAL_SEC)
+
+
+def background_auto_daily():
+    """后台守护：每24小时对全部VPS跑【送中 + CN可达】检测，仅更新 sz_status/cn_status（内存）"""
+    time.sleep(90)  # 启动后错峰，避免与三网/巡检同时抢资源
+    while True:
+        try:
+            servers = load_config().get("servers", [])
+            if servers:
+                from concurrent.futures import ThreadPoolExecutor as _TPE
+                def one(srv):
+                    sz = cn = None
+                    try: sz = sendzhong_status_one(srv)
+                    except Exception: pass
+                    try: cn = cn_probe_one(srv)
+                    except Exception: pass
+                    return str(srv.get("id")), sz, cn
+                # 送中每台SSH耗时较长，并发适当低
+                with _TPE(max_workers=min(5, len(servers))) as ex:
+                    for sid, sz, cn in ex.map(one, servers):
+                        _auto_update(sid, "sz_status", sz)
+                        _auto_update(sid, "cn_status", cn)
+                print("[auto-daily] round done: " + str(len(servers)) + " servers @ " +
+                      time.strftime("%H:%M:%S"), flush=True)
+        except Exception as e:
+            print("[auto-daily] error: " + str(e)[:120], flush=True)
+        time.sleep(AUTO_DAILY_SEC)
+
+
+
+threading.Thread(target=background_auto_isp, daemon=True).start()
+threading.Thread(target=background_auto_daily, daemon=True).start()
+
+
+@app.route('/api/auto_status', methods=['GET'])
+def api_auto_status():
+    """读取自动三重检测的内存状态（供面板展示，不读硬盘）"""
+    with AUTO_STATUS_LOCK:
+        return jsonify({"success": True, "status": dict(AUTO_STATUS),
+                        "interval_sec": AUTO_INTERVAL_SEC, "daily_sec": AUTO_DAILY_SEC})
+
+
 @app.route('/api/config', methods=['GET'])
 def get_config():
     cfg = load_config()
     cfg_copy = json.loads(json.dumps(cfg))
     cfg_copy.setdefault("global", {})["admin_password_set"] = bool(cfg.get("global", {}).get("admin_password"))
     cfg_copy.setdefault("global", {})["admin_password"] = ""
+    # 注入自动三重检测的内存状态（送中/CN可达/三网），不写硬盘
+    with AUTO_STATUS_LOCK:
+        for srv in cfg_copy.get("servers", []):
+            st = AUTO_STATUS.get(str(srv.get("id")))
+            if st:
+                if st.get("sz_status") is not None: srv["sz_status"] = st["sz_status"]
+                if st.get("cn_status") is not None: srv["cn_status"] = st["cn_status"]
+                if st.get("isp_status") is not None: srv["isp_status"] = st["isp_status"]
     return jsonify(cfg_copy)
 
 @app.route('/api/config/global', methods=['POST'])
