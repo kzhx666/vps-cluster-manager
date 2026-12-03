@@ -2881,7 +2881,7 @@ body.light-theme .isp-bar.isp-segs .isp-seg.seg-bad { background: #dc2626; }
 
 /* ===== 资产概览条 ===== */
 .asset-overview {
-  display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px;
   margin-bottom: 16px;
 }
 .asset-item {
@@ -2951,3 +2951,55 @@ body.light-theme .asset-ic-cyan svg { color: #0891b2; }
 /* 7天内到期数字也随紧急状态变红 */
 .asset-item.has-urgent + .asset-item + .asset-item + .asset-item + .asset-item .asset-value,
 .asset-overview .asset-item:last-child .asset-value { color: #f87171; }
+
+/* ===== 性价比排行下拉 ===== */
+.asset-ic-emerald svg { color: #34d399; }
+body.light-theme .asset-ic-emerald svg { color: #059669; }
+.value-detail {
+  margin-bottom: 16px; padding: 14px 16px; border-radius: 12px;
+  background: rgba(15,23,42,0.85); border: 1px solid rgba(52,211,153,0.25);
+}
+.value-detail-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 13px; font-weight: 600; color: #6ee7b7; margin-bottom: 10px;
+}
+.value-close { cursor: pointer; font-size: 11px; color: #94a3b8; font-weight: 400; }
+.value-close:hover { color: #22d3ee; }
+.value-legend { display: flex; gap: 16px; font-size: 10px; color: #94a3b8; margin-bottom: 10px; flex-wrap: wrap; }
+.value-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.vl-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.vl-excellent { background: #34d399; }
+.vl-high { background: #22d3ee; }
+.vl-mid { background: #fbbf24; }
+.vl-low { background: #f87171; }
+.value-list { display: flex; flex-direction: column; gap: 4px; }
+.value-row {
+  display: grid; grid-template-columns: 26px 1.4fr 1.2fr 46px 44px 110px 78px;
+  gap: 9px; align-items: center; padding: 6px 9px; border-radius: 7px;
+  background: rgba(255,255,255,0.03); font-size: 11px;
+}
+.value-rank { text-align: center; font-weight: 700; color: #fbbf24; }
+.value-name { color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.value-bar { height: 5px; border-radius: 3px; background: rgba(255,255,255,0.07); overflow: hidden; }
+.value-fill { display: block; height: 100%; border-radius: 3px; }
+.value-fill.vg-excellent { background: #34d399; }
+.value-fill.vg-high { background: #22d3ee; }
+.value-fill.vg-mid { background: #fbbf24; }
+.value-fill.vg-low { background: #f87171; }
+.value-score { text-align: right; font-family: 'JetBrains Mono', monospace; font-weight: 700; }
+.value-grade { text-align: center; font-size: 10px; }
+.vg-excellent { color: #34d399; }
+.vg-high { color: #22d3ee; }
+.vg-mid { color: #fbbf24; }
+.vg-low { color: #f87171; }
+.value-spec { color: #94a3b8; font-family: 'JetBrains Mono', monospace; text-align: center; font-size: 10px; }
+.value-price { color: #67e8f9; text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 10px; }
+.value-empty { text-align: center; padding: 14px; color: #64748b; font-size: 12px; }
+.value-method { margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(148,163,184,0.12);
+  font-size: 10px; color: #64748b; line-height: 1.6; }
+body.light-theme .value-detail { background: #fff; border-color: #a7f3d0; }
+body.light-theme .value-detail-head { color: #059669; }
+body.light-theme .value-row { background: #f8fafc; }
+body.light-theme .value-name { color: #334155; }
+body.light-theme .value-method { color: #94a3b8; border-color: #e2e8f0; }
+@media (max-width: 1400px) { .value-row { grid-template-columns: 24px 1.2fr 1fr 44px 40px 90px 70px; } }

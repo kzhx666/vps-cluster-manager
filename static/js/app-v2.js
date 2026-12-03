@@ -330,6 +330,94 @@ function updateStats() {
   document.getElementById('count-idle').textContent = idle;
   document.getElementById('count-error').textContent = error;
   if (typeof updateAssetOverview === 'function') updateAssetOverview();
+  if (typeof updateValueRanking === 'function') updateValueRanking();
+}
+
+
+// ------------------------------------------------------------------------------
+// 性价比排行：VPSHub 0-100 评分（基准机归一化 + 边际递减 + 月均价映射）
+// 基准: 1核/1GB/20GB/500Mbps/1000GB, 权重 CPU30%/内存25%/硬盘15%/流量15%(带宽缺失不计)
+// ------------------------------------------------------------------------------
+let _valueData = [];
+
+function _vpsValueScore(n) {
+  const cpu = parseFloat(n.cpu_cores || 0);
+  const mem = (n.mem_total || 0) / 1073741824;   // bytes -> GB
+  const disk = (n.disk_total || 0) / 1073741824;
+  const traf = (n.traffic_limit || 0) / 1073741824;
+  const price = parseFloat(n.price || 0);
+  const cur = String(n.currency || '¥').trim();
+  const cyc = parseFloat(n.billing_cycle || 365);
+  const monthly = cyc > 0 ? (price * (FX_TO_CNY[cur] || 1)) / (cyc / 30) : 0;
+  const dims = [];
+  if (cpu > 0) dims.push([0.30, Math.pow(cpu / 1, 0.85)]);
+  if (mem > 0) dims.push([0.25, Math.pow(mem / 1, 0.75)]);
+  if (disk > 0) dims.push([0.15, Math.pow(disk / 20, 0.65)]);
+  if (traf > 0) dims.push([0.15, Math.log2(1 + traf / 1000)]);
+  if (!dims.length || monthly <= 0) return null;
+  const hw = dims.reduce((a, d) => a + d[0] * d[1], 0) / dims.reduce((a, d) => a + d[0], 0);
+  const ref = 30 * hw;
+  return { score: 100 * ref / (ref + monthly), monthly: monthly, hw: hw };
+}
+
+function updateValueRanking() {
+  const servers = state.config.servers || [];
+  _valueData = [];
+  servers.forEach(s => {
+    // 优先 Komari 探针硬件数据
+    const ku = s.komari_uuid ? (komariStatus[s.komari_uuid] || null) : null;
+    const hw = {
+      name: s.name || s.host,
+      cpu_cores: ku && ku.cpu_cores != null ? ku.cpu_cores : s.cpu_cores,
+      mem_total: ku && ku.mem_total != null ? ku.mem_total : s.mem_total,
+      disk_total: ku && ku.disk_total != null ? ku.disk_total : s.disk_total,
+      traffic_limit: ku && ku.traffic_limit != null ? ku.traffic_limit : s.traffic_limit,
+      price: (ku && ku.price != null ? ku.price : s.price),
+      currency: (ku && ku.currency ? ku.currency : s.currency) || '¥',
+      billing_cycle: (ku && ku.billing_cycle != null ? ku.billing_cycle : s.billing_cycle),
+    };
+    const r = _vpsValueScore(hw);
+    if (r) _valueData.push({ name: hw.name, score: r.score, monthly: r.monthly,
+      cpu: hw.cpu_cores, mem: (hw.mem_total || 0) / 1073741824, disk: (hw.disk_total || 0) / 1073741824 });
+  });
+  _valueData.sort((a, b) => b.score - a.score);
+  const topEl = document.getElementById('asset-value-top');
+  if (topEl) topEl.textContent = _valueData.length ? ('最高 ' + _valueData[0].score.toFixed(0)) : '--';
+  renderValueList();
+}
+
+function _valueGrade(sc) {
+  if (sc >= 80) return { cls: 'excellent', txt: '极高' };
+  if (sc >= 60) return { cls: 'high', txt: '高' };
+  if (sc >= 40) return { cls: 'mid', txt: '主流' };
+  return { cls: 'low', txt: '偏高' };
+}
+
+function renderValueList() {
+  const box = document.getElementById('value-list');
+  if (!box) return;
+  if (!_valueData.length) { box.innerHTML = '<div class="value-empty">暂无可评分的 VPS（需有价格与硬件数据）</div>'; return; }
+  box.innerHTML = _valueData.map((v, i) => {
+    const g = _valueGrade(v.score);
+    const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1);
+    return '<div class="value-row">' +
+      '<span class="value-rank">' + medal + '</span>' +
+      '<span class="value-name" title="' + String(v.name).replace(/"/g,'&quot;') + '">' + String(v.name).replace(/</g,'&lt;') + '</span>' +
+      '<span class="value-bar"><span class="value-fill vg-' + g.cls + '" style="width:' + v.score.toFixed(1) + '%"></span></span>' +
+      '<span class="value-score vg-' + g.cls + '">' + v.score.toFixed(1) + '</span>' +
+      '<span class="value-grade vg-' + g.cls + '">' + g.txt + '</span>' +
+      '<span class="value-spec">' + (v.cpu||'?') + '核/' + (v.mem?v.mem.toFixed(1):'?') + 'G/' + (v.disk?v.disk.toFixed(0):'?') + 'G</span>' +
+      '<span class="value-price">¥' + v.monthly.toFixed(1) + '/月</span>' +
+    '</div>';
+  }).join('');
+}
+
+function toggleValuePanel() {
+  const p = document.getElementById('value-detail');
+  if (!p) return;
+  const showing = p.style.display !== 'none';
+  p.style.display = showing ? 'none' : 'block';
+  if (!showing) renderValueList();
 }
 
 // ------------------------------------------------------------------------------
@@ -363,6 +451,7 @@ async function saveKomariConfig() {
       (td.data || []).forEach(n => { if (n.uuid) komariStatus[n.uuid] = n; });
       renderServers();
       if (typeof updateAssetOverview === 'function') updateAssetOverview();
+  if (typeof updateValueRanking === 'function') updateValueRanking();
     } else {
       st.textContent = '⚠️ 已保存但连接失败：' + (td.message || '');
       st.style.color = '#fca5a5';
@@ -396,6 +485,7 @@ async function refreshKomariStatus(silent) {
     (d.data || []).forEach(n => { if (n.uuid) komariStatus[n.uuid] = n; });
     renderServers();
     if (typeof updateAssetOverview === 'function') updateAssetOverview();
+  if (typeof updateValueRanking === 'function') updateValueRanking();
     if (!silent) showToast('✅ 探针状态已刷新');
   } catch(e) { if (!silent) showToast('网络错误：' + e.message); }
 }
