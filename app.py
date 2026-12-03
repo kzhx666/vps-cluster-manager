@@ -1679,9 +1679,11 @@ def isp_ping_server(server):
                 loss_val = int(loss)
             except ValueError:
                 loss_val = 100
+            # 丢包>=5%视为异常(线路质量差),即使ping通
+            quality_ok = ms_val is not None and loss_val < 5
             result[isp] = {
                 "ms": ms_val, "loss": loss_val,
-                "ok": ms_val is not None and loss_val < 100,
+                "ok": quality_ok,
                 "ip": targets.get(isp, ""),
                 "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
