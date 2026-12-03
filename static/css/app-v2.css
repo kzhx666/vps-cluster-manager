@@ -2878,3 +2878,67 @@ body.light-theme .isp-row .isp-ms { color: #1d4ed8; }
 .isp-bar.isp-segs .isp-seg.seg-bad { background: #f87171; box-shadow: 0 0 4px rgba(248,113,113,0.5); }
 body.light-theme .isp-bar.isp-segs .isp-seg.seg-ok { background: #059669; }
 body.light-theme .isp-bar.isp-segs .isp-seg.seg-bad { background: #dc2626; }
+
+/* ===== 资产概览条 ===== */
+.asset-overview {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;
+  margin-bottom: 16px;
+}
+.asset-item {
+  display: flex; align-items: center; gap: 11px;
+  padding: 12px 14px; border-radius: 12px;
+  background: linear-gradient(135deg, rgba(15,23,42,0.9), rgba(30,41,59,0.7));
+  border: 1px solid rgba(148,163,184,0.12);
+  transition: transform 0.2s, border-color 0.2s;
+}
+.asset-item:hover { transform: translateY(-2px); border-color: rgba(34,211,238,0.35); }
+.asset-item.asset-primary {
+  background: linear-gradient(135deg, rgba(6,182,212,0.14), rgba(15,23,42,0.9));
+  border-color: rgba(6,182,212,0.3);
+}
+.asset-item.has-urgent { border-color: rgba(248,113,113,0.45); }
+.asset-icon { font-size: 24px; flex-shrink: 0; line-height: 1; }
+.asset-body { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.asset-label { font-size: 11px; color: #94a3b8; white-space: nowrap; }
+.asset-value { font-size: 19px; font-weight: 700; color: #67e8f9; font-family: 'JetBrains Mono', monospace; line-height: 1.2; }
+.asset-primary .asset-value { color: #22d3ee; font-size: 22px; }
+.asset-sub { font-size: 10px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.asset-item.has-urgent .asset-value { color: #f87171; }
+@media (max-width: 1100px) { .asset-overview { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 700px) { .asset-overview { grid-template-columns: repeat(2, 1fr); } }
+body.light-theme .asset-item { background: #fff; border-color: #e2e8f0; }
+body.light-theme .asset-item.asset-primary { background: linear-gradient(135deg,#ecfeff,#fff); border-color: #a5f3fc; }
+body.light-theme .asset-label { color: #64748b; }
+body.light-theme .asset-value { color: #0891b2; }
+body.light-theme .asset-sub { color: #94a3b8; }
+
+/* ===== 即将到期明细 ===== */
+.expire-detail {
+  margin-bottom: 16px; padding: 14px 16px; border-radius: 12px;
+  background: rgba(15,23,42,0.85); border: 1px solid rgba(248,113,113,0.25);
+}
+.expire-detail-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 13px; font-weight: 600; color: #fca5a5; margin-bottom: 10px;
+}
+.expire-close { cursor: pointer; font-size: 11px; color: #94a3b8; font-weight: 400; }
+.expire-close:hover { color: #22d3ee; }
+.expire-list { display: flex; flex-direction: column; gap: 5px; }
+.expire-row {
+  display: grid; grid-template-columns: 1.6fr 1fr 1fr 0.8fr; gap: 10px;
+  align-items: center; padding: 7px 10px; border-radius: 7px;
+  background: rgba(255,255,255,0.03); font-size: 11px; font-family: 'JetBrains Mono', monospace;
+}
+.expire-name { color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expire-date { color: #94a3b8; }
+.expire-price { color: #67e8f9; }
+.expire-days { text-align: right; font-weight: 600; }
+.expire-row.urgent .expire-days { color: #f87171; }
+.expire-row.warn .expire-days { color: #fbbf24; }
+.expire-row.ok .expire-days { color: #34d399; }
+.expire-row.expired .expire-days { color: #ef4444; }
+.expire-empty { text-align: center; padding: 14px; color: #64748b; font-size: 12px; }
+body.light-theme .expire-detail { background: #fff; border-color: #fecaca; }
+body.light-theme .expire-detail-head { color: #b91c1c; }
+body.light-theme .expire-row { background: #f8fafc; }
+body.light-theme .expire-name { color: #334155; }

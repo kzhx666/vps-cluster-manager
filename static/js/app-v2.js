@@ -222,6 +222,97 @@ async function restoreFromClientBackup() {
 }
 window.restoreFromClientBackup = restoreFromClientBackup;
 
+// ------------------------------------------------------------------------------
+// 资产概览：总价值 / 即将到期 / 月均支出 / 单机成本（汇率折算人民币）
+// ------------------------------------------------------------------------------
+const FX_TO_CNY = { '¥': 1, '￥': 1, 'CNY': 1, 'rmb': 1,
+                   '$': 7.2, 'USD': 7.2, 'usd': 7.2,
+                   '€': 7.8, 'EUR': 7.8, 'eur': 7.8 };
+let _expireData = [];
+
+function _archOf(s) {
+  const ku = s.komari_uuid ? (komariStatus[s.komari_uuid] || null) : null;
+  return {
+    price: (ku && ku.price != null ? ku.price : s.price),
+    currency: (ku && ku.currency ? ku.currency : s.currency) || '¥',
+    cycle: (ku && ku.billing_cycle != null ? ku.billing_cycle : s.billing_cycle),
+    expired: (ku && ku.expired_at ? ku.expired_at : s.expired_at),
+    name: s.name || s.host,
+  };
+}
+
+function _toCny(price, cur) {
+  const n = Number(price) || 0;
+  const rate = FX_TO_CNY[String(cur).trim()] || 1;
+  return n * rate;
+}
+
+function _daysLeft(expired) {
+  if (!expired) return null;
+  const t = Date.parse(String(expired).slice(0, 10));
+  if (isNaN(t)) return null;
+  return Math.ceil((t - Date.now()) / 86400000);
+}
+
+function updateAssetOverview() {
+  const servers = state.config.servers || [];
+  let totalCny = 0, monthlyCny = 0, priced = 0;
+  _expireData = [];
+  servers.forEach(s => {
+    const a = _archOf(s);
+    const p = Number(a.price);
+    if (!isNaN(p) && p > 0) {
+      const cny = _toCny(p, a.currency);
+      totalCny += cny;
+      const cyc = Number(a.cycle) || 365;
+      monthlyCny += cny / (cyc / 30);
+      priced++;
+    }
+    const d = _daysLeft(a.expired);
+    if (d != null) _expireData.push({ name: a.name, days: d, expired: a.expired, price: a.price, currency: a.currency, cycle: a.cycle });
+  });
+  _expireData.sort((a, b) => a.days - b.days);
+  const within30 = _expireData.filter(x => x.days >= 0 && x.days <= 30);
+  const within7 = _expireData.filter(x => x.days >= 0 && x.days <= 7);
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('asset-total', '¥' + totalCny.toFixed(0));
+  set('asset-total-sub', priced + ' 台有价格 · 已折算人民币');
+  set('asset-expiring', within30.length + ' 台');
+  set('asset-expiring-sub', within30.length ? '点击查看明细' : '未来30天无到期');
+  set('asset-monthly', '¥' + monthlyCny.toFixed(0) + '/月');
+  set('asset-avg', priced ? '¥' + (totalCny / priced).toFixed(0) : '--');
+  set('asset-avg-sub', priced ? '按 ' + priced + ' 台计' : '--');
+  set('asset-urgent', within7.length + ' 台');
+  const expItem = document.getElementById('asset-expire-item');
+  if (expItem) expItem.classList.toggle('has-urgent', within7.length > 0);
+  renderExpireList();
+}
+
+function renderExpireList() {
+  const box = document.getElementById('expire-list');
+  if (!box) return;
+  const items = _expireData.filter(x => x.days <= 90);
+  if (!items.length) { box.innerHTML = '<div class="expire-empty">未来90天内暂无到期 VPS</div>'; return; }
+  box.innerHTML = items.map(x => {
+    const cls = x.days < 0 ? 'expired' : x.days <= 7 ? 'urgent' : x.days <= 30 ? 'warn' : 'ok';
+    const dayTxt = x.days < 0 ? '已过期' + (-x.days) + '天' : x.days === 0 ? '今天到期' : '剩 ' + x.days + ' 天';
+    return '<div class="expire-row ' + cls + '">' +
+      '<span class="expire-name">' + String(x.name).replace(/</g,'&lt;') + '</span>' +
+      '<span class="expire-date">' + String(x.expired||'').slice(0,10) + '</span>' +
+      '<span class="expire-price">' + (x.price||'-') + (x.currency||'') + (x.cycle?('/'+x.cycle+'天'):'') + '</span>' +
+      '<span class="expire-days">' + dayTxt + '</span>' +
+    '</div>';
+  }).join('');
+}
+
+function toggleExpirePanel() {
+  const p = document.getElementById('expire-detail');
+  if (!p) return;
+  const showing = p.style.display !== 'none';
+  p.style.display = showing ? 'none' : 'block';
+  if (!showing) renderExpireList();
+}
+
 function updateStats() {
   const servers = state.config.servers || [];
   const total = servers.length;
@@ -238,6 +329,7 @@ function updateStats() {
   document.getElementById('count-online').textContent = online;
   document.getElementById('count-idle').textContent = idle;
   document.getElementById('count-error').textContent = error;
+  if (typeof updateAssetOverview === 'function') updateAssetOverview();
 }
 
 // ------------------------------------------------------------------------------
@@ -270,6 +362,7 @@ async function saveKomariConfig() {
       komariStatus = {};
       (td.data || []).forEach(n => { if (n.uuid) komariStatus[n.uuid] = n; });
       renderServers();
+      if (typeof updateAssetOverview === 'function') updateAssetOverview();
     } else {
       st.textContent = '⚠️ 已保存但连接失败：' + (td.message || '');
       st.style.color = '#fca5a5';
@@ -302,6 +395,7 @@ async function refreshKomariStatus(silent) {
     komariStatus = {};
     (d.data || []).forEach(n => { if (n.uuid) komariStatus[n.uuid] = n; });
     renderServers();
+    if (typeof updateAssetOverview === 'function') updateAssetOverview();
     if (!silent) showToast('✅ 探针状态已刷新');
   } catch(e) { if (!silent) showToast('网络错误：' + e.message); }
 }
