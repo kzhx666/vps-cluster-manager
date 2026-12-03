@@ -1610,6 +1610,188 @@ def cn_probe_one(server):
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
+
+
+# ------------------------------------------------------------------------------
+# VPS → 国内三网延迟探测（成都节点）
+# 原理：在每台 VPS 上 ping 成都电信/联通/移动三个固定 IP，取平均延迟与丢包率。
+# 目标 IP 可在 global.isp_targets 配置；未配置用默认值。
+# ------------------------------------------------------------------------------
+ISP_TARGETS_DEFAULT = {
+    "电信": "61.139.2.69",      # 成都电信 DNS, AS4134
+    "联通": "119.6.6.6",        # 成都联通 DNS, AS4837
+    "移动": "183.221.253.100",  # 成都移动 DNS, AS9808
+}
+
+ISP_PING_SH = r'''#!/bin/bash
+# 在目标VPS上执行: ping 三个成都运营商IP,输出 ISP_RESULT|运营商|延迟ms|丢包率
+items="$1"
+for item in $items; do
+  isp="${item%%:*}"
+  ip="${item##*:}"
+  out=$(ping -c 5 -W 2 "$ip" 2>/dev/null)
+  loss=$(echo "$out" | grep -oE '[0-9]+% packet loss' | head -1 | grep -oE '[0-9]+')
+  avg=$(echo "$out" | grep -oE '= [0-9.]+/[0-9.]+/' | head -1 | sed -E 's/= ([0-9.]+)\/([0-9.]+)\/.*/\2/')
+  [ -z "$loss" ] && loss=100
+  echo "ISP_RESULT|${isp}|${avg:-timeout}|${loss}"
+done
+'''
+
+
+def _isp_targets(cfg):
+    g = cfg.get("global", {})
+    t = g.get("isp_targets")
+    if isinstance(t, dict) and t:
+        return t
+    return ISP_TARGETS_DEFAULT
+
+
+def isp_ping_server(server):
+    """SSH到VPS执行成都三网ping,返回 {电信:{ms,loss,ok},联通:{...},移动:{...}}"""
+    cfg = load_config()
+    g = cfg.get("global", {})
+    targets = _isp_targets(cfg)
+    items = " ".join(isp + ":" + ip for isp, ip in targets.items())
+    import base64 as _b64
+    script_b64 = _b64.b64encode(ISP_PING_SH.encode()).decode()
+    items_b64 = _b64.b64encode(items.encode()).decode()
+    runner = SSHRunner(server.get("host"), server.get("port", 22),
+                       server.get("user") or g.get("default_ssh_user", "root"),
+                       server.get("password", ""), server.get("private_key", ""), timeout=15)
+    result = {}
+    try:
+        runner.connect()
+        cmd = ("echo " + script_b64 + " | base64 -d > /tmp/isp_ping.sh && chmod +x /tmp/isp_ping.sh && "
+               "bash /tmp/isp_ping.sh \"$(echo " + items_b64 + " | base64 -d)\"")
+        code, out = runner.run_cmd(cmd, timeout=60)
+        for line in out.splitlines():
+            if not line.startswith("ISP_RESULT|"):
+                continue
+            parts = line.split("|")
+            if len(parts) < 4:
+                continue
+            isp, ms, loss = parts[1], parts[2], parts[3]
+            try:
+                ms_val = float(ms) if ms != "timeout" else None
+            except ValueError:
+                ms_val = None
+            try:
+                loss_val = int(loss)
+            except ValueError:
+                loss_val = 100
+            result[isp] = {
+                "ms": ms_val, "loss": loss_val,
+                "ok": ms_val is not None and loss_val < 100,
+                "ip": targets.get(isp, ""),
+                "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+    except Exception as e:
+        for isp in targets:
+            result[isp] = {"ms": None, "loss": 100, "ok": False,
+                           "ip": targets.get(isp, ""), "err": str(e)[:120],
+                           "checked_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    finally:
+        runner.close()
+    # 保证三个运营商都有条目
+    for isp in ISP_TARGETS_DEFAULT:
+        if isp not in result:
+            result[isp] = {"ms": None, "loss": 100, "ok": False,
+                           "ip": targets.get(isp, ""),
+                           "checked_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    return result
+
+
+@app.route('/api/isp_config', methods=['GET', 'POST'])
+def isp_config():
+    """读取/保存三网探测目标IP"""
+    if request.method == 'GET':
+        g = load_config().get("global", {})
+        return jsonify({"success": True, "isp_targets": _isp_targets(load_config())})
+    data = request.get_json(silent=True) or {}
+    with config_lock:
+        cur = load_config()
+        cur.setdefault("global", {})["isp_targets"] = data.get("isp_targets", ISP_TARGETS_DEFAULT)
+        save_config_unlocked(cur)
+    return jsonify({"success": True})
+
+
+@app.route('/api/isp_ping/<server_id>', methods=['POST'])
+def isp_ping_single(server_id):
+    """对单机发起三网延迟探测（异步任务）"""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    sname = server.get("name") or server.get("host")
+    task_id = create_task("isp_ping", server_id, "三网延迟探测: " + str(sname))
+    append_task_log(task_id, "从 [" + str(sname) + "] ping 成都电信/联通/移动...", step="发起探测", progress=20)
+
+    def worker():
+        try:
+            r = isp_ping_server(server)
+            with config_lock:
+                cur = load_config()
+                for x in cur.get("servers", []):
+                    if str(x.get("id")) == str(server_id):
+                        x["isp_status"] = r
+                        break
+                save_config_unlocked(cur)
+            parts = []
+            for isp, d in r.items():
+                ms = d.get("ms")
+                parts.append(isp + " " + (str(ms) + "ms" if ms is not None else "超时") +
+                             " 丢包" + str(d.get("loss")) + "%")
+            append_task_log(task_id, "三网探测完成：" + " / ".join(parts), step="完成", progress=100)
+            finish_task(task_id, success=True)
+        except Exception as e:
+            append_task_log(task_id, "[ERR] 三网探测失败: " + str(e), step="异常", progress=100)
+            finish_task(task_id, success=False, error=str(e))
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id})
+
+
+@app.route('/api/isp_ping_all', methods=['POST'])
+def isp_ping_all():
+    """批量三网延迟探测"""
+    data = request.get_json(silent=True) or {}
+    req_sids = [str(x) for x in (data.get("server_ids") or [])]
+    servers = load_config().get("servers", [])
+    if req_sids:
+        servers = [s for s in servers if str(s.get("id")) in req_sids]
+    if not servers:
+        return jsonify({"success": False, "message": "当前没有选定任何 VPS"}), 400
+    task_id = create_task("isp_ping_all", "", "三网延迟探测: " + str(len(servers)) + "台")
+    append_task_log(task_id, "开始批量三网探测（" + str(len(servers)) + "台）...", step="发起探测", progress=5)
+
+    def worker():
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        done = [0]
+        def one(srv):
+            try:
+                r = isp_ping_server(srv)
+                with config_lock:
+                    cur = load_config()
+                    for x in cur.get("servers", []):
+                        if str(x.get("id")) == str(srv.get("id")):
+                            x["isp_status"] = r
+                            break
+                    save_config_unlocked(cur)
+                name = srv.get("name") or srv.get("host")
+                append_task_log(task_id, "[" + str(name) + "] " +
+                                " / ".join(isp + ":" + (str(d.get("ms")) + "ms" if d.get("ms") is not None else "超时")
+                                           for isp, d in r.items()))
+            except Exception as e:
+                append_task_log(task_id, "[" + str(srv.get("name")) + "] 失败 " + str(e))
+            finally:
+                done[0] += 1
+        with _TPE(max_workers=min(8, len(servers))) as ex:
+            list(ex.map(one, servers))
+        finish_task(task_id, success=True)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id})
+
 # ------------------------------------------------------------------------------
 # Routes: Server Management
 # ------------------------------------------------------------------------------

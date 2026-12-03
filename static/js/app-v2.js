@@ -549,6 +549,47 @@ function renderServers() {
     else if (probeOn) probeCtl = `<span class="badge badge-success badge-sm">📊 在线</span><button class="probe-mini-btn" onclick="event.stopPropagation();deployKomariAgent('${s.id}')" title="重装Agent">🔄</button>`;
     else probeCtl = `<button class="probe-deploy-btn" onclick="event.stopPropagation();deployKomariAgent('${s.id}')">⚡ 部署探针</button>`;
 
+
+    // 三网延迟（成都电信/联通/移动）——从VPS ping国内三网IP
+    let ispHtml = '';
+    const ispData = s.isp_status;
+    if (ispData && typeof ispData === 'object') {
+      const ispOrder = ['电信','联通','移动'];
+      const ispColor = {'电信':'🔵','联通':'🟢','移动':'🟡'};
+      const rows = ispOrder.map(isp => {
+        const d = ispData[isp];
+        if (!d) return '';
+        const ms = d.ms;
+        const ok = d.ok && ms != null;
+        const statusTxt = ok ? '正常' : '超时';
+        const statusCls = ok ? 'ok' : 'timeout';
+        const msTxt = ms != null ? (ms + 'ms') : '超时';
+        const lossTxt = (d.loss != null ? d.loss : 100) + '%';
+        const fillPct = ok ? Math.max(10, Math.min(100, 100 - Number(d.loss||0))) : 100;
+        const fillCls = ok ? 'ok' : 'timeout';
+        const tip = isp + ' ' + (d.ip||'') + ' | 延迟 ' + (ms!=null?ms+'ms':'超时') + ' | 丢包 ' + lossTxt + ' | ' + (d.checked_at||'');
+        return '<div class="isp-row" title="' + escapeHtml(tip) + '">' +
+          '<span class="isp-name">' + isp + '</span>' +
+          '<span class="isp-status ' + statusCls + '">' + statusTxt + '</span>' +
+          '<span class="isp-bar"><span class="isp-fill ' + fillCls + '" style="width:' + fillPct + '%"></span></span>' +
+          '<span class="isp-ms">' + msTxt + '</span>' +
+          '<span class="isp-loss">' + lossTxt + '</span>' +
+        '</div>';
+      }).join('');
+      const checked = ispData['电信'] && ispData['电信'].checked_at ? ispData['电信'].checked_at : '';
+      ispHtml = '<div class="isp-latency-block">' +
+        '<div class="isp-latency-title"><span>🇨🇳 成都三网延迟</span>' +
+        '<span class="isp-refresh" onclick="event.stopPropagation();ispPingOne(\'' + s.id + '\')" title="重新探测">🔄 ' + escapeHtml(checked||'探测') + '</span></div>' +
+        '<div class="isp-rows">' + rows + '</div>' +
+      '</div>';
+    } else {
+      ispHtml = '<div class="isp-latency-block">' +
+        '<div class="isp-latency-title"><span>🇨🇳 成都三网延迟</span>' +
+        '<span class="isp-refresh" onclick="event.stopPropagation();ispPingOne(\'' + s.id + '\')" title="点击探测">🔄 点此探测</span></div>' +
+        '<div class="isp-rows"><div class="isp-row" style="color:var(--text-dim);">未探测 · 电信/联通/移动</div></div>' +
+      '</div>';
+    }
+
     // 档案优先取探针实时数据(ku)，回退到本地档案(s)——探针为真相源
     const av = {
       price: (ku && ku.price != null ? ku.price : s.price),
@@ -621,6 +662,7 @@ function renderServers() {
     const detailItems = `
       <button class="menu-item" onclick="checkEnvServer('${s.id}')">🔍 测环境</button>
       <button class="menu-item" onclick="cnCheckServer('${s.id}')">🇨🇳 国内探活</button>
+      <button class="menu-item" onclick="ispPingOne('${s.id}')">📶 三网延迟</button>
       <button class="menu-item" onclick="inspectSingleServer('${s.id}')">🩺 巡检</button>
       <button class="menu-item" onclick="restartSingleServer('${s.id}')">🔄 重启 Sing-box</button>
       <button class="menu-item" onclick="testUnlockServer('${s.id}')">🧪 解锁测试</button>
@@ -661,6 +703,7 @@ function renderServers() {
         </div>
       </div>
 
+      ${ispHtml}
       <div class="v46-info">
         <div class="v46-info-line"><span class="v46-key">📋 探针</span><span class="v46-val">${escapeHtml((ku && ku.name) || s.komari_name || s.tag_main || s.name)}</span></div>
         <div class="v46-info-line"><span class="v46-key">🔌 端口</span><span class="v46-val">${escapeHtml(tagText)}</span></div>
@@ -1345,11 +1388,15 @@ function toggleTheme() {
   try { localStorage.setItem('vps_cm_theme', isLight ? 'light' : 'dark'); } catch(e) {}
 }
 window.toggleTheme = toggleTheme;
-// 初始化主题（默认亮色）
+// 初始化主题（Liquid Console: 强制深色为默认，忽略历史 light 偏好）
 try {
+  // 清掉旧版遗留的亮色偏好，让新深色设计对所有用户生效
+  if (localStorage.getItem('vps_cm_theme') === 'light') {
+    localStorage.setItem('vps_cm_theme', 'dark');
+  }
   const saved = localStorage.getItem('vps_cm_theme');
-  applyTheme(saved ? saved === 'light' : true);
-} catch(e) { applyTheme(true); }
+  applyTheme(saved === 'light');
+} catch(e) { applyTheme(false); }
 
 // Header 下拉菜单切换（工具菜单）
 function toggleHdrDropdown(btn) {
@@ -2848,6 +2895,69 @@ async function cnCheckAll(serverIds) {
   }
 }
 
+
+
+
+// ===== 三网延迟探测（VPS → 成都电信/联通/移动）=====
+async function ispPingOne(serverId) {
+  try {
+    const res = await fetch('/api/isp_ping/' + serverId, { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showToast('已发起三网延迟探测', 'info');
+      if (data.task_id) {
+        openTerminal(data.task_id, '三网延迟（VPS → 成都电信/联通/移动）');
+        // 探测完成后刷新卡片（轮询任务状态）
+        waitTaskThenRefresh(data.task_id);
+      }
+    } else {
+      showToast(data.message || '发起失败', 'error');
+    }
+  } catch (e) {
+    showToast('请求失败: ' + e.message, 'error');
+  }
+}
+
+async function ispPingAll(serverIds) {
+  try {
+    const body = (serverIds && serverIds.length) ? { server_ids: serverIds } : {};
+    const res = await fetch('/api/isp_ping_all', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (data.success) {
+      showToast('已发起批量三网探测', 'info');
+      if (data.task_id) {
+        openTerminal(data.task_id, '三网延迟（VPS → 成都电信/联通/移动）');
+        waitTaskThenRefresh(data.task_id);
+      }
+    } else {
+      showToast(data.message || '发起失败', 'error');
+    }
+  } catch (e) {
+    showToast('请求失败: ' + e.message, 'error');
+  }
+}
+
+function waitTaskThenRefresh(taskId) {
+  let n = 0;
+  const timer = setInterval(async () => {
+    n++;
+    if (n > 40) { clearInterval(timer); return; }
+    try {
+      const res = await fetch('/api/tasks/' + taskId);
+      const d = await res.json();
+      const t = d.data || d;
+      if (t.status === 'success' || t.status === 'failed' || t.status === 'error') {
+        clearInterval(timer);
+        if (typeof loadConfig === 'function') {
+          await loadConfig();
+          if (typeof renderServers === 'function') renderServers();
+        }
+      }
+    } catch (e) {
+      clearInterval(timer);
+    }
+  }, 3000);
+}
 
 // ===== 送中检测 =====
 function openSendzhongModal(){
