@@ -463,3 +463,8 @@ body.light-theme .v45-probe, body.light-theme .v4-notprobe {
   .v4-name { font-size: 14px !important; }
   .v4-head { padding: 10px 12px 8px !important; }
 }
+
+/* 左侧状态色条（border-left 更可靠，不被box-shadow覆盖） */
+body:not(.light-theme) .server-card.v4 { border-left: 3px solid rgba(34,211,238,.6) !important; }
+body.light-theme .server-card.v4 { border-left: 3px solid rgba(14,165,233,.55) !important; }
+.server-card.v4.selected { border-left-color: #22d3ee !important; }
