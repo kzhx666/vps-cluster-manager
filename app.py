@@ -1775,16 +1775,34 @@ ISP_TARGETS_DEFAULT = {
 }
 
 ISP_PING_SH = r'''#!/bin/bash
-# 在目标VPS上执行: ping 三个成都运营商IP,输出 ISP_RESULT|运营商|延迟ms|丢包率
+# 在目标VPS上执行: 对每个成都运营商IP逐次ping三次,输出每次通断+延迟,供面板画绿红分段进度条
+# 输出: ISP_RESULT|运营商|平均延迟|丢包率|逐次结果(1:ms,0:- ...)
 items="$1"
 for item in $items; do
   isp="${item%%:*}"
   ip="${item##*:}"
-  out=$(ping -c 3 -W 2 "$ip" 2>/dev/null)
-  loss=$(echo "$out" | grep -oE '[0-9]+% packet loss' | head -1 | grep -oE '[0-9]+')
-  avg=$(echo "$out" | grep -oE '= [0-9.]+/[0-9.]+/' | head -1 | sed -E 's/= ([0-9.]+)\/([0-9.]+)\/.*/\2/')
-  [ -z "$loss" ] && loss=100
-  echo "ISP_RESULT|${isp}|${avg:-timeout}|${loss}"
+  seq=""
+  sum=0
+  cnt=0
+  for i in 1 2 3; do
+    out=$(ping -c 1 -W 2 "$ip" 2>/dev/null)
+    t=$(echo "$out" | grep -oE 'time=[0-9.]+' | head -1 | cut -d= -f2)
+    if [ -n "$t" ]; then
+      seq="${seq}1:$t,"
+      sum=$(awk "BEGIN{print $sum+$t}")
+      cnt=$((cnt+1))
+    else
+      seq="${seq}0:-,"
+    fi
+  done
+  loss=$(( (3-cnt)*100/3 ))
+  if [ "$cnt" -gt 0 ]; then
+    avg=$(awk "BEGIN{printf \"%.3f\", $sum/$cnt}")
+  else
+    avg=""
+  fi
+  seq="${seq%,}"
+  echo "ISP_RESULT|${isp}|${avg:-timeout}|${loss}|${seq}"
 done
 '''
 
@@ -1830,10 +1848,23 @@ def isp_ping_server(server):
                 loss_val = int(loss)
             except ValueError:
                 loss_val = 100
-            # 状态只看是否有平均延迟: ping三次全丢则无avg->超时; 有任意一次通就有avg->正常(用平均值)
+            seq_str = parts[4] if len(parts) > 4 else ""
+            # 解析逐次结果 "1:250,0:-,1:255" -> [{ok,ms}...]
+            probes = []
+            for seg in seq_str.split(","):
+                if not seg or ":" not in seg:
+                    continue
+                flag, val = seg.split(":", 1)
+                try:
+                    pms = float(val) if flag == "1" and val not in ("-", "") else None
+                except ValueError:
+                    pms = None
+                probes.append({"ok": flag == "1" and pms is not None, "ms": pms})
+            # 状态只看是否有平均延迟: 三次全丢则无avg->超时; 有任意一次通就有avg->正常(用平均值)
             result[isp] = {
                 "ms": ms_val, "loss": loss_val,
                 "ok": ms_val is not None,
+                "probes": probes,
                 "ip": targets.get(isp, ""),
                 "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }

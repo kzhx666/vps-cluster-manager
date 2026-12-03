@@ -2870,3 +2870,11 @@ body.light-theme .isp-latency-block { background: #f0f9ff; border-color: #bae6fd
 body.light-theme .isp-latency-title { color: #0369a1; }
 body.light-theme .isp-row .isp-name { color: #475569; }
 body.light-theme .isp-row .isp-ms { color: #1d4ed8; }
+
+/* 三次ping绿红分段记录条 */
+.isp-bar.isp-segs { display: flex !important; gap: 3px; background: none !important; overflow: visible !important; }
+.isp-bar.isp-segs .isp-seg { flex: 1; height: 5px; border-radius: 2px; transition: background 0.3s; }
+.isp-bar.isp-segs .isp-seg.seg-ok { background: #34d399; box-shadow: 0 0 4px rgba(52,211,153,0.5); }
+.isp-bar.isp-segs .isp-seg.seg-bad { background: #f87171; box-shadow: 0 0 4px rgba(248,113,113,0.5); }
+body.light-theme .isp-bar.isp-segs .isp-seg.seg-ok { background: #059669; }
+body.light-theme .isp-bar.isp-segs .isp-seg.seg-bad { background: #dc2626; }

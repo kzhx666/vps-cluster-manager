@@ -565,13 +565,22 @@ function renderServers() {
         const statusCls = ok ? 'ok' : 'timeout';
         const msTxt = ms != null ? (ms + 'ms') : '超时';
         const lossTxt = (d.loss != null ? d.loss : 100) + '%';
-        const fillPct = ok ? Math.max(10, Math.min(100, 100 - Number(d.loss||0))) : 100;
-        const fillCls = ok ? 'ok' : 'timeout';
+        // 绿红分段进度条: 3次ping逐次结果,绿=通红=丢; 兼容旧数据无probes
+        let barHtml;
+        if (d.probes && d.probes.length) {
+          barHtml = '<span class="isp-bar isp-segs">' + d.probes.map(p =>
+            '<span class="isp-seg ' + (p.ok ? 'seg-ok' : 'seg-bad') + '" title="' +
+            (p.ok ? '通 ' + (p.ms!=null?p.ms+'ms':'') : '丢包') + '"></span>').join('') + '</span>';
+        } else {
+          const fillPct = ok ? Math.max(10, Math.min(100, 100 - Number(d.loss||0))) : 100;
+          barHtml = '<span class="isp-bar"><span class="isp-fill ' + (ok?'ok':'timeout') +
+            '" style="width:' + fillPct + '%"></span></span>';
+        }
         const tip = isp + ' ' + (d.ip||'') + ' | 延迟 ' + (ms!=null?ms+'ms':'超时') + ' | 丢包 ' + lossTxt + ' | ' + (d.checked_at||'');
         return '<div class="isp-row" title="' + escapeHtml(tip) + '">' +
           '<span class="isp-name">' + isp + '</span>' +
           '<span class="isp-status ' + statusCls + '">' + statusTxt + '</span>' +
-          '<span class="isp-bar"><span class="isp-fill ' + fillCls + '" style="width:' + fillPct + '%"></span></span>' +
+          barHtml +
           '<span class="isp-ms">' + msTxt + '</span>' +
           '<span class="isp-loss">' + lossTxt + '</span>' +
         '</div>';
