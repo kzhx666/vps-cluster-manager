@@ -1780,7 +1780,7 @@ items="$1"
 for item in $items; do
   isp="${item%%:*}"
   ip="${item##*:}"
-  out=$(ping -c 5 -W 2 "$ip" 2>/dev/null)
+  out=$(ping -c 3 -W 2 "$ip" 2>/dev/null)
   loss=$(echo "$out" | grep -oE '[0-9]+% packet loss' | head -1 | grep -oE '[0-9]+')
   avg=$(echo "$out" | grep -oE '= [0-9.]+/[0-9.]+/' | head -1 | sed -E 's/= ([0-9.]+)\/([0-9.]+)\/.*/\2/')
   [ -z "$loss" ] && loss=100
@@ -1830,11 +1830,10 @@ def isp_ping_server(server):
                 loss_val = int(loss)
             except ValueError:
                 loss_val = 100
-            # 丢包>=5%视为异常(线路质量差),即使ping通
-            quality_ok = ms_val is not None and loss_val < 5
+            # 状态只看是否有平均延迟: ping三次全丢则无avg->超时; 有任意一次通就有avg->正常(用平均值)
             result[isp] = {
                 "ms": ms_val, "loss": loss_val,
-                "ok": quality_ok,
+                "ok": ms_val is not None,
                 "ip": targets.get(isp, ""),
                 "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
