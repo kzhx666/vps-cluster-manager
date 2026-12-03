@@ -2947,3 +2947,7 @@ body.light-theme .expire-name { color: #334155; }
 .asset-ic-rose svg { color: #f87171; }
 .asset-ic-amber svg { color: #fbbf24; }
 body.light-theme .asset-ic-cyan svg { color: #0891b2; }
+
+/* 7天内到期数字也随紧急状态变红 */
+.asset-item.has-urgent + .asset-item + .asset-item + .asset-item + .asset-item .asset-value,
+.asset-overview .asset-item:last-child .asset-value { color: #f87171; }
