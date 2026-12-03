@@ -2942,3 +2942,8 @@ body.light-theme .expire-detail { background: #fff; border-color: #fecaca; }
 body.light-theme .expire-detail-head { color: #b91c1c; }
 body.light-theme .expire-row { background: #f8fafc; }
 body.light-theme .expire-name { color: #334155; }
+
+.asset-ic-cyan svg { color: #22d3ee; }
+.asset-ic-rose svg { color: #f87171; }
+.asset-ic-amber svg { color: #fbbf24; }
+body.light-theme .asset-ic-cyan svg { color: #0891b2; }

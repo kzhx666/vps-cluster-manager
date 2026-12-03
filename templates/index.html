@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="/static/favicon.png?v=3" sizes="64x64">
   <link rel="apple-touch-icon" href="/static/favicon.png?v=3">
   <meta name="description" content="多 VPS 集群一键批量部署 Sing-box 核心协议 (Reality/Hy2/TUIC/Argo)，支持 NAT 端口池定制、CF DNS-01 证书自动化与流媒体巡检控制台。">
-  <link rel="stylesheet" href="/static/css/app-v2.css?v=20261204g">
+  <link rel="stylesheet" href="/static/css/app-v2.css?v=20261204h">
   <link rel="stylesheet" href="/static/css/liquid-theme.css?v=20261204b">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -106,7 +106,7 @@
       <!-- 资产概览条：总价值/即将到期/月均支出/单机成本 -->
       <section class="asset-overview" id="asset-overview">
         <div class="asset-item asset-primary">
-          <div class="asset-icon">💰</div>
+          <div class="asset-icon asset-ic-cyan"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M9 10h4a2 2 0 0 1 0 4H9"/></svg></div>
           <div class="asset-body">
             <span class="asset-label">集群总价值</span>
             <span class="asset-value" id="asset-total">--</span>
@@ -114,7 +114,7 @@
           </div>
         </div>
         <div class="asset-item" id="asset-expire-item" style="cursor:pointer;" onclick="toggleExpirePanel()" title="点击查看即将到期明细">
-          <div class="asset-icon">📅</div>
+          <div class="asset-icon asset-ic-rose"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="3" x2="8" y2="7"/><line x1="16" y1="3" x2="16" y2="7"/></svg></div>
           <div class="asset-body">
             <span class="asset-label">即将到期</span>
             <span class="asset-value" id="asset-expiring">--</span>
@@ -122,7 +122,7 @@
           </div>
         </div>
         <div class="asset-item">
-          <div class="asset-icon">📊</div>
+          <div class="asset-icon asset-ic-cyan"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></div>
           <div class="asset-body">
             <span class="asset-label">月均支出</span>
             <span class="asset-value" id="asset-monthly">--</span>
@@ -130,7 +130,7 @@
           </div>
         </div>
         <div class="asset-item">
-          <div class="asset-icon">🖥️</div>
+          <div class="asset-icon asset-ic-cyan"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
           <div class="asset-body">
             <span class="asset-label">平均单机成本</span>
             <span class="asset-value" id="asset-avg">--</span>
@@ -138,7 +138,7 @@
           </div>
         </div>
         <div class="asset-item">
-          <div class="asset-icon">⚠️</div>
+          <div class="asset-icon asset-ic-amber"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
           <div class="asset-body">
             <span class="asset-label">7天内到期</span>
             <span class="asset-value" id="asset-urgent">--</span>
@@ -148,7 +148,7 @@
       </section>
       <!-- 即将到期明细面板 -->
       <section class="expire-detail" id="expire-detail" style="display:none;">
-        <div class="expire-detail-head"><span>📅 即将到期 VPS 明细（90天内）</span><span class="expire-close" onclick="toggleExpirePanel()">✕ 收起</span></div>
+        <div class="expire-detail-head"><span>即将到期 VPS 明细（90天内）</span><span class="expire-close" onclick="toggleExpirePanel()">✕ 收起</span></div>
         <div class="expire-list" id="expire-list"></div>
       </section>
 
@@ -1232,7 +1232,7 @@
     </div>
   </aside>
 
-  <script src="/static/js/app-v2.js?v=20261204g"></script>
+  <script src="/static/js/app-v2.js?v=20261204h"></script>
 
   <!-- 送中检测模态框 -->
   <div id="modal-sendzhong" class="modal-backdrop" style="display:none;">
