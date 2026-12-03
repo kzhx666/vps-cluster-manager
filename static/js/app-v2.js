@@ -565,7 +565,6 @@ function renderServers() {
         const statusCls = ok ? 'ok' : 'timeout';
         const msTxt = ms != null ? (ms + 'ms') : '超时';
         const lossTxt = (d.loss != null ? d.loss : 100) + '%';
-        const lossCls = (d.loss != null && d.loss >= 5) ? 'isp-loss-warn' : '';
         const fillPct = ok ? Math.max(10, Math.min(100, 100 - Number(d.loss||0))) : 100;
         const fillCls = ok ? 'ok' : 'timeout';
         const tip = isp + ' ' + (d.ip||'') + ' | 延迟 ' + (ms!=null?ms+'ms':'超时') + ' | 丢包 ' + lossTxt + ' | ' + (d.checked_at||'');
@@ -574,7 +573,7 @@ function renderServers() {
           '<span class="isp-status ' + statusCls + '">' + statusTxt + '</span>' +
           '<span class="isp-bar"><span class="isp-fill ' + fillCls + '" style="width:' + fillPct + '%"></span></span>' +
           '<span class="isp-ms">' + msTxt + '</span>' +
-          '<span class="isp-loss ' + lossCls + '">' + lossTxt + '</span>' +
+          '<span class="isp-loss">' + lossTxt + '</span>' +
         '</div>';
       }).join('');
       const checked = ispData['电信'] && ispData['电信'].checked_at ? ispData['电信'].checked_at : '';
