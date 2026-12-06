@@ -66,10 +66,12 @@
           </button>
           <div class="dropdown-menu hdr-dropdown">
             <div class="dropdown-section-label">批量运维</div>
-            <button class="dropdown-item" onclick="triggerBatchOp('restart')">🔄 批量重启 Sing-box</button>
-            <button class="dropdown-item" onclick="triggerBatchOp('update_core')">⬆️ 批量升级核心</button>
-            <button class="dropdown-item" onclick="triggerBatchOp('update_cloudflared')">☁️ 批量升级隧道</button>
+            <button class="dropdown-item" onclick="triggerBatchOp('restart')">🔄 批量重启全部服务</button>
+            <button class="dropdown-item" onclick="triggerBatchOp('update_core')">⬆️ 批量升级 Sing-box</button>
+            <button class="dropdown-item" onclick="triggerBatchOp('update_xray')">⚡ 批量升级 Xray-Argo (XHTTP)</button>
+            <button class="dropdown-item" onclick="triggerBatchOp('update_cloudflared')">☁️ 批量升级 CF 隧道</button>
             <button class="dropdown-item" onclick="triggerBatchOp('push_nodes')">🚀 批量推送节点</button>
+            <button class="dropdown-item" onclick="syncEcosystemToSubPanel()">🔗 同步探针/状态至订阅面板</button>
             <button class="dropdown-item" onclick="triggerBatchOp('update_script')">📝 更新运维脚本</button>
             <button class="dropdown-item" onclick="cnCheckAll()">🇨🇳 批量国内探活</button>
             <button class="dropdown-item" onclick="triggerBatchOp('reapply_bbr')">⚡ 批量激活 BBR</button>
@@ -214,6 +216,7 @@
           <button class="btn btn-sm btn-secondary" onclick="openCommandModalForSelected()" title="向已选 VPS 批量发送 Shell 命令">💻 批量命令</button>
           <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('restart', getSelectedIds())" title="重启已选 Sing-box">🔄 重启</button>
           <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('update_core', getSelectedIds())" title="升级 Sing-box 核心">⬆️ 升Singbox</button>
+          <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('update_xray', getSelectedIds())" title="升级 Xray-Argo (XHTTP+H3) 核心">⚡ 升Xray</button>
           <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('update_cloudflared', getSelectedIds())" title="升级 Cloudflare 隧道(cloudflared)">☁️ 升CF隧道</button>
           <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('push_nodes', getSelectedIds())" title="重新推送节点至管理平台">🚀 推节点</button>
           <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('reapply_bbr', getSelectedIds())" title="刷新 BBR">⚡ BBR</button>
@@ -345,22 +348,29 @@
           <div class="form-row">
             <div class="form-group col-7">
               <label for="cfg-push-url">管理平台地址 (PUSH_URL):</label>
-              <input type="text" id="cfg-push-url" placeholder="http://23.254.150.14:5000 或 https://manager.domain.com">
+              <input type="text" id="cfg-push-url" placeholder="http://127.0.0.1:5000 或 https://sub.domain.com">
             </div>
             <div class="form-group col-5">
               <label for="cfg-push-token">管理平台 Token / 密码:</label>
               <input type="password" id="cfg-push-token" placeholder="WEB_PASSWORD">
             </div>
           </div>
+          <div class="form-row">
+            <div class="form-group col-12">
+              <label for="cfg-cluster-public-url">本集群控制台地址 (可选，同步至订阅面板方便一键跳转):</label>
+              <input type="text" id="cfg-cluster-public-url" placeholder="留空自动使用当前浏览器访问地址，如 https://cluster.domain.com">
+            </div>
+          </div>
           <div class="form-row align-center">
-            <div class="form-group col-8">
+            <div class="form-group col-6">
               <label class="checkbox-label">
                 <input type="checkbox" id="cfg-auto-push" checked>
-                <span>安装完成后默认自动推送节点到面板 (无需逐台手动推送)</span>
+                <span>安装完成后自动推送 (失败时自动面板中转补推)</span>
               </label>
             </div>
-            <div class="form-group col-4 text-right">
-              <button id="btn-test-push-target" type="button" class="btn btn-sm btn-secondary">测试面板连通性</button>
+            <div class="form-group col-6 text-right" style="display:flex; gap:8px; justify-content:flex-end;">
+              <button id="btn-test-push-target" type="button" class="btn btn-sm btn-secondary">测试连通性</button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="syncEcosystemToSubPanel()">🔗 一键联动同步</button>
             </div>
           </div>
         </div>
@@ -440,6 +450,25 @@
             </div>
           </div>
           <div class="form-row">
+            <div class="form-group col-7">
+              <label for="cfg-argo-transport">默认 Argo 节点穿透类型:</label>
+              <select id="cfg-argo-transport">
+                <option value="xhttp">VLESS + XHTTP + H3 + stream-up (最新抗封锁推荐)</option>
+                <option value="both">全协议同开 (XHTTP-H3 + VLESS/Trojan WS 单隧道分流)</option>
+                <option value="ws">经典双协议 (VLESS + Trojan WS 0-RTT)</option>
+              </select>
+            </div>
+            <div class="form-group col-5">
+              <label for="cfg-argo-xhttp-mode">默认 XHTTP 传输模式:</label>
+              <select id="cfg-argo-xhttp-mode">
+                <option value="stream-up">stream-up (流式上行，最适配 H3/CF 推荐)</option>
+                <option value="auto">auto (客户端自动协商)</option>
+                <option value="packet-up">packet-up (分包上行，最广兼容)</option>
+                <option value="stream-one">stream-one (单连接流式)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
             <div class="form-group col-6">
               <label for="cfg-script-url">Sing-box 安装脚本源:</label>
               <input type="text" id="cfg-script-url" value="https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh">
@@ -471,6 +500,38 @@
             <div class="form-group col-5">
               <label for="cfg-auto-inspect-interval">巡检周期 (分钟):</label>
               <input type="number" id="cfg-auto-inspect-interval" value="60" min="5" max="1440" placeholder="60">
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 4.5: China Probe Settings -->
+        <div class="form-section">
+          <div class="section-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+            🇨🇳 国内探活中转机配置 (检测节点是否被墙)
+          </div>
+          <div class="form-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="cfg-cn-probe-enabled">
+              <span>启用国内探针 (通过一台国内 SSH 机器批量探测所有海外 VPS 的 TCP/ICMP 连通性)</span>
+            </label>
+          </div>
+          <div class="form-row">
+            <div class="form-group col-5">
+              <label for="cfg-cn-probe-host">国内探针 IP / 域名:</label>
+              <input type="text" id="cfg-cn-probe-host" placeholder="例如: 100.x.x.x 或国内云主机 IP">
+            </div>
+            <div class="form-group col-2">
+              <label for="cfg-cn-probe-port">SSH 端口:</label>
+              <input type="number" id="cfg-cn-probe-port" value="22">
+            </div>
+            <div class="form-group col-2">
+              <label for="cfg-cn-probe-user">用户名:</label>
+              <input type="text" id="cfg-cn-probe-user" value="root">
+            </div>
+            <div class="form-group col-3">
+              <label for="cfg-cn-probe-password">SSH 密码:</label>
+              <input type="password" id="cfg-cn-probe-password" placeholder="留空走本机密钥">
             </div>
           </div>
         </div>
@@ -693,17 +754,33 @@
                 </select>
               </div>
             </div>
+            <div class="form-row">
+              <div class="form-group col-7">
+                <label for="srv-argo-transport">穿透节点类型 (单隧道多协议智能分流):</label>
+                <select id="srv-argo-transport" onchange="toggleArgoTransportFields()">
+                  <option value="xhttp">VLESS + XHTTP + H3 + stream-up (最新抗封锁推荐)</option>
+                  <option value="both">全协议同开 (XHTTP-H3 + VLESS/Trojan WS 单隧道共存)</option>
+                  <option value="ws">经典双协议 (VLESS + Trojan WS 0-RTT)</option>
+                </select>
+              </div>
+              <div class="form-group col-5" id="grp-argo-xhttp-mode">
+                <label for="srv-argo-xhttp-mode">XHTTP 传输模式 (ALPN=h3):</label>
+                <select id="srv-argo-xhttp-mode">
+                  <option value="stream-up">stream-up (流式上行推荐)</option>
+                  <option value="auto">auto (客户端自动协商)</option>
+                  <option value="packet-up">packet-up (分包上行兼容)</option>
+                  <option value="stream-one">stream-one (单连接流式)</option>
+                </select>
+              </div>
+            </div>
             <div id="grp-argo-fixed-fields">
               <div class="form-row">
-                <div class="form-group col-7">
+                <div class="form-group col-12">
                   <label for="srv-argo-domain">绑定的 Argo 域名 (例如: argo-hk.example.com):</label>
                   <input type="text" id="srv-argo-domain" placeholder="argo-hk.example.com">
-                </div>
-                <div class="form-group col-5">
-                  <label>穿透传输协议:</label>
-                  <div style="padding: 9px 12px; border-radius: 8px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.25); color: #6ee7b7; font-size: 13px; font-weight: 600;">
-                    VLESS + WebSocket (经典防封模式)
-                  </div>
+                  <small style="display:block; margin-top:4px; font-size:11px; color:var(--text-dim);">
+                    💡 Cloudflare Zero Trust 后台 Public Hostname 回源地址支持 <code>http://127.0.0.1:10086</code> (即插即用)，或 <code>https://127.0.0.1:10086</code> (勾选 No TLS Verify + HTTP2 Origin 可端到端 H2/H3)
+                  </small>
                 </div>
               </div>
               <div class="form-row">
@@ -717,7 +794,7 @@
               </div>
             </div>
             <div id="grp-argo-quick-tip" style="display:none; padding: 10px 12px; border-radius: 8px; background: rgba(6,182,212,0.1); border: 1px solid rgba(6,182,212,0.25); color: #67e8f9; font-size: 12px;">
-              ⚡ 临时隧道无需 Token 与域名，部署后自动生成 <code>*.trycloudflare.com</code> 并推送；隧道重启域名变化时将自动静默重推！
+              ⚡ 临时隧道无需 Token 与域名，部署后自动生成 <code>*.trycloudflare.com</code> 并推送；XHTTP+H3 模式自动启用 <code>--http2-origin</code> 全链路加速！
             </div>
           </div>
         </div>
@@ -1010,10 +1087,18 @@
       </div>
 
       <div class="modal-body">
-        <div class="unlock-grid">
+        <div class="unlock-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));">
           <div class="unlock-card">
             <div class="unlock-card-title">🤖 OpenAI (ChatGPT)</div>
             <div id="unlock-val-openai" class="unlock-card-status badge-info">检测中...</div>
+          </div>
+          <div class="unlock-card">
+            <div class="unlock-card-title">🧠 Anthropic Claude</div>
+            <div id="unlock-val-claude" class="unlock-card-status badge-info">检测中...</div>
+          </div>
+          <div class="unlock-card">
+            <div class="unlock-card-title">✨ Google Gemini</div>
+            <div id="unlock-val-gemini" class="unlock-card-status badge-info">检测中...</div>
           </div>
           <div class="unlock-card">
             <div class="unlock-card-title">🎬 YouTube Premium</div>
@@ -1022,6 +1107,10 @@
           <div class="unlock-card">
             <div class="unlock-card-title">🍿 Netflix (奈飞)</div>
             <div id="unlock-val-netflix" class="unlock-card-status badge-info">检测中...</div>
+          </div>
+          <div class="unlock-card">
+            <div class="unlock-card-title">🎵 TikTok</div>
+            <div id="unlock-val-tiktok" class="unlock-card-status badge-info">检测中...</div>
           </div>
         </div>
       </div>
@@ -1158,6 +1247,9 @@
         <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('update_core', getSelectedIds())" title="升级 Sing-box 核心">
           ⬆️ 升Singbox
         </button>
+        <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('update_xray', getSelectedIds())" title="升级 Xray-Argo (XHTTP+H3) 核心">
+          ⚡ 升Xray
+        </button>
         <button class="btn btn-sm btn-secondary" onclick="triggerBatchOp('update_cloudflared', getSelectedIds())" title="升级 Cloudflare 隧道 (cloudflared)">
           ☁️ 升CF隧道
         </button>
@@ -1180,7 +1272,54 @@
     </div>
   </aside>
 
-  <script src="/static/js/app-v2.js?v=20261203a"></script>
+  <!-- ========================================================================= -->
+  <!-- MODAL: Live Server Node Links & Mihomo YAML Preview + Relay Push          -->
+  <!-- ========================================================================= -->
+  <div id="modal-server-nodes" class="modal-backdrop">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="modal-icon icon-cyan">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+          </div>
+          <div>
+            <h2 class="modal-title">节点链接与配置 · <span id="nodes-modal-server-name">-</span></h2>
+            <p class="modal-desc" id="nodes-modal-meta">正在读取节点链接...</p>
+          </div>
+        </div>
+        <button class="modal-close" onclick="closeModal('modal-server-nodes')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="nodes-modal-server-id">
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+          <button class="btn btn-sm btn-secondary" onclick="refreshServerNodesModal(true)">🔄 从 VPS 实时拉取</button>
+          <button class="btn btn-sm btn-primary" onclick="copyAllServerNodeLinks()">📋 复制全部链接</button>
+          <button class="btn btn-sm btn-secondary" onclick="copyServerMihomoYaml()">📄 复制 Mihomo YAML</button>
+          <button class="btn btn-sm btn-primary-outline" id="btn-relay-push-node" onclick="relayPushFromNodesModal()" title="由本集群面板直接中转推送到订阅面板，无视 VPS 无法直连订阅面板的限制">🚀 面板中转推送至订阅平台</button>
+        </div>
+        <div id="nodes-modal-loading" style="padding:20px; text-align:center; color:var(--text-dim); display:none;">正在通过 SSH 提取节点链接与配置...</div>
+        <div id="nodes-modal-content">
+          <div class="form-section" style="margin-bottom:12px;">
+            <div class="section-title" style="font-size:13px;">☁️ Cloudflare Argo 隧道节点 (<span id="nodes-argo-count">0</span>)</div>
+            <div id="nodes-argo-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+          </div>
+          <div class="form-section" style="margin-bottom:12px;">
+            <div class="section-title" style="font-size:13px;">⚡ 本机直连协议节点 (<span id="nodes-main-count">0</span>)</div>
+            <div id="nodes-main-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+          </div>
+          <div class="form-section">
+            <div class="section-title" style="font-size:13px;">📄 Mihomo / Clash Meta YAML</div>
+            <textarea id="nodes-mihomo-yaml" rows="8" readonly style="font-family:var(--font-mono, monospace); font-size:11.5px; line-height:1.5; width:100%;"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-server-nodes')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/app-v2.js?v={{ js_version }}"></script>
 
   <!-- 送中检测模态框 -->
   <div id="modal-sendzhong" class="modal-backdrop" style="display:none;">

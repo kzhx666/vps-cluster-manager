@@ -93,9 +93,10 @@ DEFAULT_CONFIG = {
         "admin_password": "",
         "login_path": "login",
         "stealth_mode": False,
-        "push_url": "http://23.254.150.14:5000",
+        "push_url": "",
         "push_token": "",
         "auto_push": True,
+        "cluster_public_url": "",
         "cf_dns_token": "",
         "default_protocols": {
             "reality": True,
@@ -107,6 +108,9 @@ DEFAULT_CONFIG = {
         "default_snell_mode": "default",
         "default_warp_mode": "off",
         "default_argo_protocol": "http2",
+        "default_argo_transport": "xhttp",
+        "default_argo_xhttp_mode": "stream-up",
+        "default_argo_xhttp_alpn": "h3",
         "default_hop_range": "30000-32000",
         "default_ssh_port": 22,
         "default_ssh_user": "root",
@@ -114,8 +118,8 @@ DEFAULT_CONFIG = {
         "concurrency": 5,
         "auto_inspect": False,
         "auto_inspect_interval": 60,
-        "cn_probe_enabled": True,
-        "cn_probe_host": "100.113.225.66",
+        "cn_probe_enabled": False,
+        "cn_probe_host": "",
         "cn_probe_port": 22,
         "cn_probe_user": "root",
         "cn_probe_password": "",
@@ -265,8 +269,13 @@ def load_config():
                     modified_tags = True
 
         for s in data.get("servers", []):
-            if s.get("argo_transport") and s.get("argo_transport") != "ws":
-                s["argo_transport"] = "ws"
+            cur_at = (s.get("argo_transport") or "").strip().lower()
+            if cur_at and cur_at not in ("xhttp", "both", "ws"):
+                s["argo_transport"] = "xhttp"
+                modified_tags = True
+            cur_xm = (s.get("argo_xhttp_mode") or "").strip().lower()
+            if cur_xm and cur_xm not in ("stream-up", "auto", "packet-up", "stream-one"):
+                s["argo_xhttp_mode"] = "stream-up"
                 modified_tags = True
             base_name = (s.get("name") or s.get("host") or "").strip()
             if not base_name:
@@ -751,7 +760,7 @@ fi
 if command -v apk >/dev/null 2>&1; then
   info "Configuring Alpine Linux (apk)..."
   apk update >/dev/null 2>&1 || true
-  apk add --no-cache curl wget jq tar ca-certificates bash openrc tzdata chrony iptables ip6tables >/dev/null 2>&1 || true
+  apk add --no-cache curl wget jq tar unzip ca-certificates bash openrc tzdata chrony iptables ip6tables >/dev/null 2>&1 || true
   rm -rf /var/cache/apk/* 2>/dev/null || true
 elif command -v apt-get >/dev/null 2>&1; then
   info "Configuring Debian/Ubuntu (apt-get)..."
@@ -762,9 +771,9 @@ elif command -v apt-get >/dev/null 2>&1; then
     sed -i "s/#\$nrconf{restart} = 'i';/\$nrconf{restart} = 'a';/g" /etc/needrestart/needrestart.conf 2>/dev/null || true
   fi
 
-  # 检查基础运行依赖是否完备 (curl/wget, bash, tar)
+  # 检查基础运行依赖是否完备 (curl/wget, bash, tar, unzip)
   NEED_INSTALL=0
-  if (! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1) || ! command -v bash >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
+  if (! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1) || ! command -v bash >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
     NEED_INSTALL=1
   fi
 
@@ -778,25 +787,25 @@ elif command -v apt-get >/dev/null 2>&1; then
     APT_OPTS="-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
     if command -v timeout >/dev/null 2>&1; then
       timeout 30 apt-get update -qq $APT_OPTS 2>/dev/null || true
-      timeout 60 apt-get install -y -qq $APT_OPTS curl wget jq tar ca-certificates bash chrony iptables iproute2 dnsutils 2>/dev/null || true
+      timeout 60 apt-get install -y -qq $APT_OPTS curl wget jq tar unzip ca-certificates bash chrony iptables iproute2 dnsutils 2>/dev/null || true
     else
       apt-get update -qq $APT_OPTS 2>/dev/null || true
-      apt-get install -y -qq $APT_OPTS curl wget jq tar ca-certificates bash chrony iptables iproute2 dnsutils 2>/dev/null || true
+      apt-get install -y -qq $APT_OPTS curl wget jq tar unzip ca-certificates bash chrony iptables iproute2 dnsutils 2>/dev/null || true
     fi
   else
-    info "Debian/Ubuntu 基础环境完备 (curl/tar/bash 就绪)，跳过 apt 阻塞更新！"
+    info "Debian/Ubuntu 基础环境完备 (curl/tar/unzip/bash 就绪)，跳过 apt 阻塞更新！"
   fi
 elif command -v dnf >/dev/null 2>&1; then
   info "Configuring RHEL/Fedora/Rocky (dnf)..."
-  dnf install -y -q curl wget jq tar ca-certificates bash chrony iptables iproute bind-utils >/dev/null 2>&1 || true
+  dnf install -y -q curl wget jq tar unzip ca-certificates bash chrony iptables iproute bind-utils >/dev/null 2>&1 || true
   dnf clean all >/dev/null 2>&1 || true
 elif command -v yum >/dev/null 2>&1; then
   info "Configuring CentOS/RHEL (yum)..."
-  yum install -y -q curl wget jq tar ca-certificates bash chrony iptables iproute bind-utils >/dev/null 2>&1 || true
+  yum install -y -q curl wget jq tar unzip ca-certificates bash chrony iptables iproute bind-utils >/dev/null 2>&1 || true
   yum clean all >/dev/null 2>&1 || true
 elif command -v pacman >/dev/null 2>&1; then
   info "Configuring Arch Linux (pacman)..."
-  pacman -Sy --noconfirm curl wget jq tar ca-certificates bash chrony iptables iproute2 >/dev/null 2>&1 || true
+  pacman -Sy --noconfirm curl wget jq tar unzip ca-certificates bash chrony iptables iproute2 >/dev/null 2>&1 || true
   pacman -Sc --noconfirm >/dev/null 2>&1 || true
 fi
 
@@ -899,6 +908,263 @@ echo "PREFLIGHT_RESULT:{\"os\":\"$OS_NAME\",\"version\":\"$OS_VER\",\"arch\":\"$
 '''
 
 # ------------------------------------------------------------------------------
+# Ecosystem Helpers: Live Node Fetching, Relay Push & Health Sync
+# ------------------------------------------------------------------------------
+def build_server_push_meta(server):
+    """Build rich ecosystem metadata (probe binding, quota, expiry, host) for cf-node-manager-plus."""
+    probe_id = (server.get("komari_uuid") or server.get("komari_name") or server.get("name") or "").strip()
+    quota_gb = 0.0
+    tl = server.get("traffic_limit")
+    if tl not in (None, "", 0, "0"):
+        try:
+            tl_val = float(tl)
+            # traffic_limit in Komari archive is stored in bytes (>= 10^6), convert to GB
+            quota_gb = round(tl_val / (1024 ** 3), 2) if tl_val > 1048576 else round(tl_val, 2)
+        except Exception:
+            quota_gb = 0.0
+    exp_raw = (server.get("expired_at") or "").strip()
+    expire_str = exp_raw[:10] if len(exp_raw) >= 10 else exp_raw
+    return {
+        "probe_id": probe_id,
+        "quota_gb": quota_gb,
+        "expire": expire_str,
+        "vps_id": str(server.get("id") or ""),
+        "vps_host": (server.get("host") or "").strip(),
+    }
+
+
+def fetch_server_nodes_via_ssh(server, runner=None):
+    """Fetch structured node links & Mihomo YAML from VPS via `sb json` (with `sb links` fallback)."""
+    own_runner = False
+    if runner is None:
+        runner = SSHRunner(
+            server.get("host"), server.get("port", 22), server.get("user", "root"),
+            server.get("password"), server.get("private_key"), timeout=12
+        )
+        runner.connect()
+        own_runner = True
+    try:
+        cmd = r'''
+if [ -x /usr/local/bin/sb ]; then
+  OUT_JSON="$(/usr/local/bin/sb json 2>/dev/null || true)"
+  if echo "$OUT_JSON" | grep -q '"main_nodes"'; then
+    echo "___SB_JSON_START___"
+    printf '%s\n' "$OUT_JSON"
+    echo "___SB_JSON_END___"
+  else
+    echo "___SB_LINKS_START___"
+    /usr/local/bin/sb links 2>/dev/null || true
+    echo "___SB_LINKS_END___"
+    echo "___SB_MIHOMO_START___"
+    cat /etc/sing-box/mihomo_proxies.yaml 2>/dev/null || true
+    echo "___SB_MIHOMO_END___"
+  fi
+else
+  echo "___SB_NOT_INSTALLED___"
+fi
+'''
+        _, out = runner.run_cmd(cmd, timeout=20, pty=False)
+        clean_out = strip_ansi(out or "")
+        if "___SB_NOT_INSTALLED___" in clean_out:
+            return {"success": False, "message": "该 VPS 尚未安装 /usr/local/bin/sb，请先执行部署"}
+
+        if "___SB_JSON_START___" in clean_out and "___SB_JSON_END___" in clean_out:
+            raw_json = clean_out.split("___SB_JSON_START___", 1)[1].split("___SB_JSON_END___", 1)[0].strip()
+            data = json.loads(raw_json)
+            data["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            return {"success": True, "data": data}
+
+        # Fallback: parse `sb links` output
+        main_nodes, argo_nodes, meta = [], [], {}
+        if "___SB_LINKS_START___" in clean_out and "___SB_LINKS_END___" in clean_out:
+            block = clean_out.split("___SB_LINKS_START___", 1)[1].split("___SB_LINKS_END___", 1)[0]
+            sec = ""
+            for ln in block.splitlines():
+                s = ln.strip()
+                if s in ("---MAIN_NODES---", "---ARGO_NODES---", "---META---"):
+                    sec = s
+                    continue
+                if not s:
+                    continue
+                if sec == "---MAIN_NODES---":
+                    main_nodes.append(s)
+                elif sec == "---ARGO_NODES---":
+                    argo_nodes.append(s)
+                elif sec == "---META---" and "=" in s:
+                    k, v = s.split("=", 1)
+                    meta[k.strip()] = v.strip()
+        mihomo = ""
+        if "___SB_MIHOMO_START___" in clean_out and "___SB_MIHOMO_END___" in clean_out:
+            mihomo = clean_out.split("___SB_MIHOMO_START___", 1)[1].split("___SB_MIHOMO_END___", 1)[0].strip()
+
+        return {
+            "success": True,
+            "data": {
+                "main_nodes": main_nodes,
+                "argo_nodes": argo_nodes,
+                "mihomo": mihomo,
+                "argo": {
+                    "mode": meta.get("argo_mode", server.get("argo_mode") or "off"),
+                    "transport": meta.get("argo_transport", server.get("argo_transport") or "xhttp"),
+                    "domain": meta.get("argo_domain", server.get("argo_domain") or ""),
+                    "xhttp_mode": meta.get("argo_xhttp_mode", server.get("argo_xhttp_mode") or "stream-up"),
+                    "xhttp_alpn": meta.get("argo_xhttp_alpn", "h3"),
+                },
+                "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        }
+    except Exception as e:
+        return {"success": False, "message": f"提取节点信息失败: {e}"}
+    finally:
+        if own_runner:
+            runner.close()
+
+
+def relay_push_server_nodes(server, global_cfg, runner=None, log_cb=None):
+    """Fetch live nodes from VPS over SSH and push them directly from panel to cf-node-manager-plus."""
+    push_url = (global_cfg.get("push_url") or "").strip().rstrip("/")
+    push_token = (global_cfg.get("push_token") or "").strip()
+    if not push_url:
+        return False, "未配置订阅管理面板地址 (push_url)", None
+    if not REQUESTS_AVAILABLE:
+        return False, "当前环境缺少 requests 模块，无法发起中转推送", None
+
+    fetched = fetch_server_nodes_via_ssh(server, runner=runner)
+    if not fetched.get("success"):
+        return False, fetched.get("message", "拉取节点失败"), None
+
+    ndata = fetched["data"]
+    main_nodes = ndata.get("main_nodes") or []
+    argo_nodes = ndata.get("argo_nodes") or []
+    if not main_nodes and not argo_nodes:
+        return False, "VPS 上未检测到任何有效节点链接", ndata
+
+    server_name = server.get("name") or server.get("host") or "VPS"
+    tag_main = (server.get("tag_main") or "").strip() or f"{server_name}本机"
+    tag_argo = (server.get("tag_argo") or "").strip() or f"{server_name}优选"
+    meta = build_server_push_meta(server)
+    headers = {"Content-Type": "application/json"}
+    if push_token:
+        headers["Authorization"] = f"Bearer {push_token}"
+
+    errs = []
+    if argo_nodes:
+        payload_a = {
+            "tag": tag_argo,
+            "nodes": "\n".join(argo_nodes),
+            "enabled": True,
+            "token": push_token,
+            "replace": True,
+            "sync": (len(main_nodes) == 0),
+            "probe_id": meta["probe_id"],
+            "quota_gb": meta["quota_gb"],
+            "expire": meta["expire"],
+            "vps_meta": {
+                "vps_id": meta["vps_id"],
+                "host": meta["vps_host"],
+                "name": server_name,
+                "kind": "argo",
+                "argo_transport": (ndata.get("argo") or {}).get("transport") or server.get("argo_transport") or "xhttp",
+                "argo_mode": (ndata.get("argo") or {}).get("mode") or server.get("argo_mode") or "fixed",
+            },
+        }
+        try:
+            r = requests.post(f"{push_url}/api/push_nodes", json=payload_a, headers=headers, timeout=20)
+            rj = r.json() if r.content else {}
+            if r.status_code != 200 or rj.get("status") != "success":
+                errs.append(f"Argo推送失败(HTTP {r.status_code}: {rj.get('message', r.text[:100])})")
+            elif log_cb:
+                log_cb(f"[面板中转] Argo 节点 ({len(argo_nodes)} 个) 已推送至 [{tag_argo}]")
+        except Exception as e:
+            errs.append(f"Argo中转异常: {e}")
+
+    if main_nodes:
+        payload_m = {
+            "tag": tag_main,
+            "nodes": "\n".join(main_nodes),
+            "enabled": False,
+            "token": push_token,
+            "replace": True,
+            "sync": True,
+            "probe_id": meta["probe_id"],
+            "quota_gb": meta["quota_gb"],
+            "expire": meta["expire"],
+            "vps_meta": {
+                "vps_id": meta["vps_id"],
+                "host": meta["vps_host"],
+                "name": server_name,
+                "kind": "main",
+            },
+        }
+        try:
+            r = requests.post(f"{push_url}/api/push_nodes", json=payload_m, headers=headers, timeout=20)
+            rj = r.json() if r.content else {}
+            if r.status_code != 200 or rj.get("status") != "success":
+                errs.append(f"主节点推送失败(HTTP {r.status_code}: {rj.get('message', r.text[:100])})")
+            elif log_cb:
+                log_cb(f"[面板中转] 主节点 ({len(main_nodes)} 个) 已推送至 [{tag_main}]")
+        except Exception as e:
+            errs.append(f"主节点中转异常: {e}")
+
+    if errs:
+        return False, "；".join(errs), ndata
+    return True, f"面板中转推送成功 (主节点 {len(main_nodes)} + Argo {len(argo_nodes)})", ndata
+
+
+def sync_health_to_sub_panel(cfg=None, timeout=8):
+    """Push lightweight VPS health/CN-reachability/expiry summary to cf-node-manager-plus."""
+    if not REQUESTS_AVAILABLE:
+        return False, "requests 模块未安装"
+    if cfg is None:
+        cfg = load_config()
+    g = cfg.get("global", {})
+    push_url = (g.get("push_url") or "").strip().rstrip("/")
+    push_token = (g.get("push_token") or "").strip()
+    if not push_url:
+        return False, "未配置订阅面板地址"
+
+    items = []
+    for s in cfg.get("servers", []):
+        cn = s.get("cn_status") or {}
+        sz = s.get("sz_status") or {}
+        lcr = s.get("last_check_result") or {}
+        items.append({
+            "vps_id": str(s.get("id") or ""),
+            "name": s.get("name") or s.get("host") or "",
+            "host": s.get("host") or "",
+            "tag_main": s.get("tag_main") or "",
+            "tag_argo": s.get("tag_argo") or "",
+            "status": s.get("status") or "idle",
+            "singbox_running": lcr.get("singbox_running"),
+            "argo_running": lcr.get("argo_running"),
+            "xray_argo_running": lcr.get("xray_argo_running"),
+            "argo_transport": lcr.get("argo_transport") or s.get("argo_transport") or "",
+            "latency_ms": s.get("latency_ms"),
+            "cn_ok": cn.get("tcp_ok") if cn else None,
+            "cn_ms": cn.get("tcp_ms") if cn else None,
+            "sz_verdict": sz.get("verdict") if sz else "",
+            "expired_at": (s.get("expired_at") or "")[:10],
+            "komari_uuid": s.get("komari_uuid") or "",
+            "checked_at": lcr.get("checked_at") or cn.get("checked_at") or "",
+        })
+    headers = {"Content-Type": "application/json"}
+    if push_token:
+        headers["Authorization"] = f"Bearer {push_token}"
+    try:
+        r = requests.post(
+            f"{push_url}/api/ecosystem/health_sync",
+            json={"token": push_token, "servers": items, "synced_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
+            headers=headers,
+            timeout=timeout,
+        )
+        if r.status_code == 200:
+            return True, r.json() if r.content else {"status": "success"}
+        return False, f"HTTP {r.status_code}: {r.text[:120]}"
+    except Exception as e:
+        return False, str(e)
+
+
+# ------------------------------------------------------------------------------
 # Worker: Single Server Deployment
 # ------------------------------------------------------------------------------
 def deploy_server_worker(task_id, server_id):
@@ -972,13 +1238,19 @@ def deploy_server_worker(task_id, server_id):
         argo_token = clean_argo_token(server.get("argo_token", ""))
         argo_is_on = bool(argo_enabled) and str(argo_enabled).lower() not in ('false', '0', '')
 
+        push_meta = build_server_push_meta(server)
         env_exports = [
             "export AUTO_INSTALL=1",
             f"export AUTO_PUSH={auto_push}",
             f"export PUSH_URL=\"{push_url}\"",
             f"export PUSH_TOKEN=\"{push_token}\"",
             f"export PUSH_TAG_MAIN=\"{tag_main}\"",
-            f"export PUSH_TAG_ARGO=\"{tag_argo}\""
+            f"export PUSH_TAG_ARGO=\"{tag_argo}\"",
+            f"export PUSH_PROBE_ID=\"{push_meta['probe_id']}\"",
+            f"export PUSH_QUOTA_GB=\"{push_meta['quota_gb']}\"",
+            f"export PUSH_EXPIRE=\"{push_meta['expire']}\"",
+            f"export PUSH_VPS_ID=\"{push_meta['vps_id']}\"",
+            f"export PUSH_VPS_HOST=\"{push_meta['vps_host']}\""
         ]
 
         # Port mapping
@@ -1033,13 +1305,27 @@ def deploy_server_worker(task_id, server_id):
             else:
                 env_exports.append("export SB_ACME_MODE=\"standalone\"")
 
-        # Argo (VLESS+WS; supports fixed & quick tunnel + http2/quic/auto protocol)
+        # Argo (supports XHTTP+H3+stream-up / Both / VLESS+Trojan WS; fixed & quick tunnel + http2/quic/auto)
         argo_mode = (server.get("argo_mode") or "").strip()
         if not argo_mode:
             argo_mode = "fixed" if (argo_domain and argo_token) else "quick"
         argo_protocol = (server.get("argo_protocol") or global_cfg.get("default_argo_protocol") or "http2").strip()
         if argo_protocol not in ("http2", "quic", "auto"):
             argo_protocol = "http2"
+        argo_transport = (server.get("argo_transport") or global_cfg.get("default_argo_transport") or "xhttp").strip().lower()
+        if argo_transport not in ("xhttp", "both", "ws"):
+            argo_transport = "xhttp"
+        argo_xhttp_mode = (server.get("argo_xhttp_mode") or global_cfg.get("default_argo_xhttp_mode") or "stream-up").strip().lower()
+        if argo_xhttp_mode not in ("stream-up", "auto", "packet-up", "stream-one"):
+            argo_xhttp_mode = "stream-up"
+        argo_xhttp_alpn = (server.get("argo_xhttp_alpn") or global_cfg.get("default_argo_xhttp_alpn") or "h3").strip() or "h3"
+
+        trans_label_map = {
+            "xhttp": f"VLESS+XHTTP+H3+{argo_xhttp_mode}",
+            "both": f"XHTTP+H3+{argo_xhttp_mode} & WS 全协议同开",
+            "ws": "VLESS+Trojan WS 0-RTT"
+        }
+        trans_label = trans_label_map.get(argo_transport, argo_transport)
 
         argo_active = False
         if argo_is_on and argo_mode == "quick":
@@ -1049,8 +1335,11 @@ def deploy_server_worker(task_id, server_id):
             env_exports.append(f"export SB_ARGO_PROTOCOL=\"{argo_protocol}\"")
             env_exports.append("export SB_ARGO_DOMAIN=\"\"")
             env_exports.append("export SB_ARGO_TOKEN=\"\"")
-            env_exports.append("export SB_ARGO_TRANSPORT=\"ws\"")
-            argo_status_desc = f"已启用 (Quick Tunnel 临时隧道 | {argo_protocol} | VLESS+WS)"
+            env_exports.append(f"export SB_ARGO_TRANSPORT=\"{argo_transport}\"")
+            env_exports.append(f"export ARGO_TRANSPORT=\"{argo_transport}\"")
+            env_exports.append(f"export SB_ARGO_XHTTP_MODE=\"{argo_xhttp_mode}\"")
+            env_exports.append(f"export SB_ARGO_XHTTP_ALPN=\"{argo_xhttp_alpn}\"")
+            argo_status_desc = f"已启用 (Quick Tunnel 临时隧道 | {argo_protocol} | {trans_label})"
         elif argo_is_on and argo_domain and argo_token:
             argo_active = True
             env_exports.append("export SB_ARGO_DISABLE=0")
@@ -1058,11 +1347,13 @@ def deploy_server_worker(task_id, server_id):
             env_exports.append(f"export SB_ARGO_PROTOCOL=\"{argo_protocol}\"")
             env_exports.append(f"export SB_ARGO_DOMAIN=\"{argo_domain}\"")
             env_exports.append(f"export SB_ARGO_TOKEN=\"{argo_token}\"")
-            env_exports.append("export SB_ARGO_TRANSPORT=\"ws\"")
+            env_exports.append(f"export SB_ARGO_TRANSPORT=\"{argo_transport}\"")
             env_exports.append(f"export ARGO_DOMAIN=\"{argo_domain}\"")
             env_exports.append(f"export ARGO_TOKEN=\"{argo_token}\"")
-            env_exports.append("export ARGO_TRANSPORT=\"ws\"")
-            argo_status_desc = f"已启用 ({argo_domain} | {argo_protocol} | VLESS+WS)"
+            env_exports.append(f"export ARGO_TRANSPORT=\"{argo_transport}\"")
+            env_exports.append(f"export SB_ARGO_XHTTP_MODE=\"{argo_xhttp_mode}\"")
+            env_exports.append(f"export SB_ARGO_XHTTP_ALPN=\"{argo_xhttp_alpn}\"")
+            argo_status_desc = f"已启用 ({argo_domain} | {argo_protocol} | {trans_label})"
         else:
             env_exports.append("export SB_ARGO_DISABLE=1")
             env_exports.append("export SB_ARGO_MODE=\"off\"")
@@ -1123,39 +1414,64 @@ else rc-service sing-box status 2>/dev/null || systemctl is-active sing-box 2>/d
         c_lower = c_out.lower()
         is_running = any(k in c_lower for k in ("active", "started", "running")) or any(s.strip().isdigit() for s in c_out.splitlines() if s.strip())
 
-        # Check cloudflared service if Argo is enabled
+        # Check cloudflared & xray-argo services if Argo is enabled
         detected_argo_domain = ""
+        xray_running = False
         if argo_active:
             cf_check = r'''
-if systemctl is-active cloudflared >/dev/null 2>&1; then echo "active";
-elif command -v rc-service >/dev/null 2>&1 && rc-service cloudflared status 2>/dev/null | grep -qi "started"; then echo "active";
-elif [ -x /etc/init.d/cloudflared ] && /etc/init.d/cloudflared status 2>/dev/null | grep -qi "started"; then echo "active";
-elif pidof cloudflared >/dev/null 2>&1 || pgrep -f "cloudflared" >/dev/null 2>&1; then echo "active";
-else rc-service cloudflared status 2>/dev/null || systemctl is-active cloudflared 2>/dev/null || echo "inactive"; fi
+if systemctl is-active cloudflared >/dev/null 2>&1; then echo "CF:active";
+elif command -v rc-service >/dev/null 2>&1 && rc-service cloudflared status 2>/dev/null | grep -qi "started"; then echo "CF:active";
+elif [ -x /etc/init.d/cloudflared ] && /etc/init.d/cloudflared status 2>/dev/null | grep -qi "started"; then echo "CF:active";
+elif pidof cloudflared >/dev/null 2>&1 || pgrep -f "cloudflared" >/dev/null 2>&1; then echo "CF:active";
+else echo "CF:inactive"; fi
+if systemctl is-active xray-argo >/dev/null 2>&1 || pgrep -f "xray-argo" >/dev/null 2>&1; then echo "XR:active"; else echo "XR:inactive"; fi
 grep -E '^SB_ARGO_DOMAIN=' /etc/sing-box/.sb_state 2>/dev/null | head -n1 || true
 '''
             _, cf_out = runner.run_cmd(cf_check, timeout=10)
-            cf_lower = cf_out.lower()
-            cf_running = any(k in cf_lower for k in ("active", "started", "running")) or any(s.strip().isdigit() for s in cf_out.splitlines() if s.strip())
-            m_dom = re.search(r'SB_ARGO_DOMAIN="([^"]*)"', cf_out)
+            cf_running = "CF:active" in (cf_out or "")
+            xray_running = "XR:active" in (cf_out or "")
+            m_dom = re.search(r'SB_ARGO_DOMAIN="([^"]*)"', cf_out or "")
             if m_dom and m_dom.group(1).strip():
                 detected_argo_domain = m_dom.group(1).strip()
             if cf_running:
                 dom_tip = f" ({detected_argo_domain})" if detected_argo_domain else ""
-                append_task_log(task_id, f"Cloudflare Argo 隧道守护进程已连接并正常在线{dom_tip}！", progress=95)
+                xr_tip = " | Xray-XHTTP 伴侣运行中" if (argo_transport in ("xhttp", "both") and xray_running) else ""
+                append_task_log(task_id, f"Cloudflare Argo 隧道守护进程已连接并正常在线{dom_tip}{xr_tip}！", progress=93)
             else:
-                append_task_log(task_id, "提示: Cloudflare Argo 隧道守护进程未处于 active 状态，请检查 Token 权限或服务日志", progress=95)
+                append_task_log(task_id, "提示: Cloudflare Argo 隧道守护进程未处于 active 状态，请检查 Token 权限或服务日志", progress=93)
 
         push_meta_m = re.search(r'\[PUSH_META\]\s+ok=(\d+)\s+argo_domain=([^\s]*)\s+main_count=(\d+)', out or '')
         push_ok_flag = None
+        push_msg_str = ""
         if push_meta_m:
             push_ok_flag = (push_meta_m.group(1) == '1')
             if push_meta_m.group(2).strip():
                 detected_argo_domain = push_meta_m.group(2).strip()
+            push_msg_str = "部署自动推送成功" if push_ok_flag else "部署自动推送失败"
         elif "节点已成功推送到节点管理平台" in (out or ""):
             push_ok_flag = True
+            push_msg_str = "部署自动推送成功"
         elif "节点推送未完全成功" in (out or ""):
             push_ok_flag = False
+            push_msg_str = "部署自动推送失败"
+
+        # Cache structured node links & Mihomo YAML; auto-fallback to panel Relay Push if direct VPS push failed
+        cached_nodes_data = None
+        if auto_push and push_url and push_ok_flag is False:
+            append_task_log(task_id, "VPS 直连订阅面板推送失败，自动启动【集群面板中转推送】兜底...", step="面板中转补推", progress=96)
+            rel_ok, rel_msg, rel_data = relay_push_server_nodes(server, global_cfg, runner=runner, log_cb=log_cb)
+            cached_nodes_data = rel_data
+            if rel_ok:
+                push_ok_flag = True
+                push_msg_str = f"面板中转推送成功 ({rel_msg})"
+                append_task_log(task_id, f"[OK] {push_msg_str}", progress=98)
+            else:
+                push_msg_str = f"直推与中转均失败: {rel_msg}"
+                append_task_log(task_id, f"[WARN] {push_msg_str}", progress=98)
+        else:
+            fetched_nodes = fetch_server_nodes_via_ssh(server, runner=runner)
+            if fetched_nodes.get("success"):
+                cached_nodes_data = fetched_nodes.get("data")
 
         # Update server state in config
         with config_lock:
@@ -1168,13 +1484,18 @@ grep -E '^SB_ARGO_DOMAIN=' /etc/sing-box/.sb_state 2>/dev/null | head -n1 || tru
                         s["bbr_info"] = bbr_str
                     if detected_argo_domain and argo_mode == "quick":
                         s["argo_domain"] = detected_argo_domain
+                    if cached_nodes_data:
+                        s["cached_nodes_data"] = cached_nodes_data
                     if push_ok_flag is not None:
                         s["last_push_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         s["last_push_status"] = "success" if push_ok_flag else "error"
-                        s["last_push_msg"] = "部署自动推送成功" if push_ok_flag else "部署自动推送失败 (已入重试队列)"
+                        s["last_push_msg"] = push_msg_str or ("部署自动推送成功" if push_ok_flag else "部署自动推送失败 (已入重试队列)")
                     s["last_deployed"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     s["last_check_result"] = {
                         "singbox_running": is_running,
+                        "argo_running": cf_running if argo_active else False,
+                        "xray_argo_running": xray_running if argo_active else False,
+                        "argo_transport": argo_transport if argo_active else "",
                         "bbr": bbr_str,
                         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     }
@@ -1534,15 +1855,143 @@ def test_push_target():
         # Test connecting to cf-node-manager-plus API
         test_url = f"{url}/api/sources"
         headers = {'Authorization': f'Bearer {token}'} if token else {}
-        resp = requests.get(test_url, headers=headers, timeout=5)
+        resp = requests.get(test_url, headers=headers, timeout=6)
         if resp.status_code == 200:
-            return jsonify({"success": True, "message": "成功连通节点管理面板！Token 鉴权通过"})
+            extra = ""
+            try:
+                jd = resp.json()
+                if isinstance(jd, dict) and "sub_count" in jd:
+                    extra = f" (订阅源 {jd.get('sub_count', 0)} 个 | 节点 {jd.get('node_count', 0)} 条 | 优选IP {jd.get('ip_count', 0)} 个)"
+            except Exception:
+                pass
+            return jsonify({"success": True, "message": f"成功连通订阅管理面板！Token 鉴权通过{extra}"})
         elif resp.status_code == 401 or resp.status_code == 403:
             return jsonify({"success": False, "message": f"连通管理面板，但密码/Token 错误 (HTTP {resp.status_code})"})
         else:
             return jsonify({"success": True, "message": f"管理面板可达 (HTTP {resp.status_code})"})
     except Exception as e:
         return jsonify({"success": False, "message": f"无法连通目标管理面板: {str(e)}"})
+
+
+@app.route('/api/ecosystem/sync', methods=['POST'])
+def api_ecosystem_sync():
+    """One-click ecosystem sync: sync Komari probe config & cluster health status to cf-node-manager-plus."""
+    if not REQUESTS_AVAILABLE:
+        return jsonify({"success": False, "message": "缺少 requests 模块，无法执行联动同步"}), 500
+    cfg = load_config()
+    g = cfg.get("global", {})
+    push_url = (g.get("push_url") or "").strip().rstrip("/")
+    push_token = (g.get("push_token") or "").strip()
+    if not push_url:
+        return jsonify({"success": False, "message": "请先在全局配置中填写订阅管理面板地址 (cf-node-manager-plus)"}), 400
+
+    headers = {"Content-Type": "application/json"}
+    if push_token:
+        headers["Authorization"] = f"Bearer {push_token}"
+
+    summary = {"probe_synced": False, "health_synced": False, "sources": None, "details": []}
+
+    # 1. Sync Komari probe credentials & cluster panel URL
+    kc = get_komari_config(cfg)
+    cluster_url = (g.get("cluster_public_url") or "").strip().rstrip("/")
+    if not cluster_url:
+        try:
+            cluster_url = request.host_url.rstrip("/")
+        except Exception:
+            cluster_url = ""
+    if kc.get("url") and kc.get("api_key"):
+        try:
+            r1 = requests.post(
+                f"{push_url}/api/ecosystem/sync_config",
+                json={
+                    "token": push_token,
+                    "probe_type": "komari",
+                    "probe_url": kc["url"],
+                    "probe_token": kc["api_key"],
+                    "cluster_panel_url": cluster_url,
+                },
+                headers=headers,
+                timeout=10,
+            )
+            if r1.status_code == 200:
+                summary["probe_synced"] = True
+                summary["details"].append(f"Komari 探针配置已同步 ({kc['url']})")
+            else:
+                summary["details"].append(f"探针配置同步响应 HTTP {r1.status_code}")
+        except Exception as e:
+            summary["details"].append(f"探针配置同步异常: {e}")
+    else:
+        summary["details"].append("未配置 Komari API Key，跳过探针凭据同步")
+
+    # 2. Sync cluster VPS health/CN-check/expiry state
+    h_ok, h_res = sync_health_to_sub_panel(cfg, timeout=10)
+    summary["health_synced"] = h_ok
+    if h_ok:
+        matched = h_res.get("matched", 0) if isinstance(h_res, dict) else 0
+        summary["details"].append(f"集群健康状态已同步 (共 {len(cfg.get('servers', []))} 台 VPS，匹配更新 {matched} 个订阅源)")
+    else:
+        summary["details"].append(f"健康状态同步失败: {h_res}")
+
+    # 3. Fetch live subscription overview from cf-node-manager-plus
+    try:
+        r3 = requests.get(f"{push_url}/api/sources", headers=headers, timeout=8)
+        if r3.status_code == 200:
+            summary["sources"] = r3.json()
+    except Exception:
+        pass
+
+    return jsonify({
+        "success": summary["probe_synced"] or summary["health_synced"],
+        "message": " | ".join(summary["details"]),
+        "data": summary,
+    })
+
+
+@app.route('/api/server/nodes/<server_id>', methods=['GET', 'POST'])
+def api_server_nodes(server_id):
+    """Fetch live node links & Mihomo YAML for a VPS, or trigger panel Relay Push to cf-node-manager-plus."""
+    cfg = load_config()
+    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+    if not server:
+        return jsonify({"success": False, "message": "服务器不存在"}), 404
+
+    if request.method == 'POST':
+        body = request.get_json(silent=True) or {}
+        action = (body.get("action") or "refresh").strip()
+        if action == "relay_push":
+            ok, msg, ndata = relay_push_server_nodes(server, cfg.get("global", {}))
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with config_lock:
+                cur = load_config()
+                for s in cur.get("servers", []):
+                    if str(s.get("id")) == str(server_id):
+                        if ndata:
+                            s["cached_nodes_data"] = ndata
+                        s["last_push_at"] = now_str
+                        s["last_push_status"] = "success" if ok else "error"
+                        s["last_push_msg"] = msg
+                        break
+                save_config_unlocked(cur)
+            return jsonify({"success": ok, "message": msg, "data": ndata})
+
+    refresh = request.args.get("refresh") == "1" or request.method == 'POST'
+    if not refresh and server.get("cached_nodes_data"):
+        return jsonify({"success": True, "cached": True, "data": server["cached_nodes_data"]})
+
+    res = fetch_server_nodes_via_ssh(server)
+    if res.get("success"):
+        with config_lock:
+            cur = load_config()
+            for s in cur.get("servers", []):
+                if str(s.get("id")) == str(server_id):
+                    s["cached_nodes_data"] = res["data"]
+                    argo_info = res["data"].get("argo") or {}
+                    if argo_info.get("domain") and s.get("argo_mode") == "quick":
+                        s["argo_domain"] = argo_info["domain"]
+                    break
+            save_config_unlocked(cur)
+        return jsonify({"success": True, "cached": False, "data": res["data"]})
+    return jsonify({"success": False, "message": res.get("message", "拉取节点失败")}), 500
 
 
 # ------------------------------------------------------------------------------
@@ -1630,6 +2079,16 @@ def add_server():
     if not tag_argo or tag_argo.endswith("-Argo") or tag_argo == srv_name or tag_argo == host:
         tag_argo = f"{srv_name}优选"
 
+    cfg = load_config()
+    g_cfg = cfg.get("global", {})
+    argo_trans = (data.get('argo_transport') or g_cfg.get('default_argo_transport') or 'xhttp').strip().lower()
+    if argo_trans not in ('xhttp', 'both', 'ws'):
+        argo_trans = 'xhttp'
+    argo_xmode = (data.get('argo_xhttp_mode') or g_cfg.get('default_argo_xhttp_mode') or 'stream-up').strip().lower()
+    if argo_xmode not in ('stream-up', 'auto', 'packet-up', 'stream-one'):
+        argo_xmode = 'stream-up'
+    argo_xalpn = (data.get('argo_xhttp_alpn') or g_cfg.get('default_argo_xhttp_alpn') or 'h3').strip() or 'h3'
+
     server = {
         "id": server_id,
         "name": srv_name,
@@ -1649,7 +2108,9 @@ def add_server():
         "argo_mode": (data.get('argo_mode') or 'fixed').strip(),
         "argo_protocol": (data.get('argo_protocol') or 'http2').strip(),
         "argo_domain": data.get('argo_domain', '').strip(),
-        "argo_transport": "ws",
+        "argo_transport": argo_trans,
+        "argo_xhttp_mode": argo_xmode,
+        "argo_xhttp_alpn": argo_xalpn,
         "argo_token": clean_argo_token(data.get('argo_token', '')),
         "warp_mode": (data.get('warp_mode') or '').strip(),
         "snell_mode": (data.get('snell_mode') or '').strip(),
@@ -1657,7 +2118,6 @@ def add_server():
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
 
-    cfg = load_config()
     cfg["servers"].append(server)
     save_config(cfg)
     return jsonify({"success": True, "data": server})
@@ -1673,7 +2133,8 @@ def update_server(server_id):
     updatable_fields = [
         'name', 'host', 'port', 'user', 'auth_type', 'password', 'private_key',
         'tag_main', 'tag_argo', 'port_mode', 'port_range', 'domain', 'reality_sni',
-        'argo_enabled', 'argo_mode', 'argo_protocol', 'argo_domain', 'argo_transport', 'argo_token',
+        'argo_enabled', 'argo_mode', 'argo_protocol', 'argo_domain', 'argo_transport',
+        'argo_xhttp_mode', 'argo_xhttp_alpn', 'argo_token',
         'warp_mode', 'snell_mode'
     ]
     for field in updatable_fields:
@@ -1683,7 +2144,13 @@ def update_server(server_id):
             elif field == 'argo_enabled':
                 server[field] = bool(data[field])
             elif field == 'argo_transport':
-                server['argo_transport'] = 'ws'
+                at = str(data[field] or 'xhttp').strip().lower()
+                server['argo_transport'] = at if at in ('xhttp', 'both', 'ws') else 'xhttp'
+            elif field == 'argo_xhttp_mode':
+                xm = str(data[field] or 'stream-up').strip().lower()
+                server['argo_xhttp_mode'] = xm if xm in ('stream-up', 'auto', 'packet-up', 'stream-one') else 'stream-up'
+            elif field == 'argo_xhttp_alpn':
+                server['argo_xhttp_alpn'] = str(data[field] or 'h3').strip() or 'h3'
             elif field == 'argo_token':
                 server[field] = clean_argo_token(data[field])
             elif field == 'name':
@@ -1925,26 +2392,53 @@ def cn_check_all():
 
     def worker():
         ok = bad = fail = 0
-        for i, srv in enumerate(servers):
-            name = srv.get("name") or srv.get("host")
+        now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        # 批量分片一次 SSH 探活（每片最多 15 台），大幅提速
+        chunk_size = 15
+        done_cnt = 0
+        for start in range(0, len(servers), chunk_size):
+            batch = servers[start:start + chunk_size]
+            targets = [{"host": s.get("host"), "port": s.get("port", 22)} for s in batch]
             try:
-                r = cn_probe_one(srv)
-                with config_lock:
-                    cur = load_config()
-                    for x in cur.get("servers", []):
-                        if str(x.get("id")) == str(srv.get("id")):
-                            x["cn_status"] = r
-                            break
-                    save_config_unlocked(cur)
-                if r["tcp_ok"]:
-                    ok += 1
-                    append_task_log(task_id, f"[OK] {name} 可达 {r['tcp_ms']}ms", progress=int((i+1)/len(servers)*100))
-                else:
-                    bad += 1
-                    append_task_log(task_id, f"[WARN] {name} 国内不可达 ({r['err']})", progress=int((i+1)/len(servers)*100))
+                batch_res = cn_probe_run(targets)
+                res_map = {(r.get("host"), int(r.get("port") or 22)): r for r in batch_res}
+                updates = {}
+                for srv in batch:
+                    done_cnt += 1
+                    name = srv.get("name") or srv.get("host")
+                    key = (srv.get("host"), int(srv.get("port") or 22))
+                    r = res_map.get(key)
+                    if not r:
+                        fail += 1
+                        append_task_log(task_id, f"[ERR] {name} 探针未返回结果", progress=int(done_cnt / len(servers) * 95))
+                        continue
+                    rec = {
+                        "tcp_ok": bool(r.get("tcp_ok")),
+                        "tcp_ms": r.get("ms"),
+                        "ping_ms": r.get("ping_ms"),
+                        "err": r.get("err", ""),
+                        "checked_at": now_ts,
+                    }
+                    updates[str(srv.get("id"))] = rec
+                    if rec["tcp_ok"]:
+                        ok += 1
+                        append_task_log(task_id, f"[OK] {name} 可达 {rec['tcp_ms']}ms", progress=int(done_cnt / len(servers) * 95))
+                    else:
+                        bad += 1
+                        append_task_log(task_id, f"[WARN] {name} 国内不可达 ({rec['err']})", progress=int(done_cnt / len(servers) * 95))
+                if updates:
+                    with config_lock:
+                        cur = load_config()
+                        for x in cur.get("servers", []):
+                            if str(x.get("id")) in updates:
+                                x["cn_status"] = updates[str(x.get("id"))]
+                        save_config_unlocked(cur)
             except Exception as e:
-                fail += 1
-                append_task_log(task_id, f"[ERR] {name} 探测异常: {e}", progress=int((i+1)/len(servers)*100))
+                fail += len(batch)
+                done_cnt += len(batch)
+                append_task_log(task_id, f"[ERR] 探针批次执行异常: {e}", progress=int(done_cnt / len(servers) * 95))
+        # 后台联动同步健康状态至订阅管理面板
+        threading.Thread(target=sync_health_to_sub_panel, daemon=True).start()
         append_task_log(task_id, f"完成：可达 {ok} 台 / 不可达 {bad} 台 / 异常 {fail} 台", step="完成", progress=100)
         finish_task(task_id, success=True)
 
@@ -2070,6 +2564,14 @@ elif pidof cloudflared >/dev/null 2>&1 || pgrep -f "cloudflared" >/dev/null 2>&1
 else
     rc-service cloudflared status 2>/dev/null || systemctl is-active cloudflared 2>/dev/null || echo "inactive"
 fi
+echo "---XRAY_ARGO_STATUS---"
+if systemctl is-active xray-argo >/dev/null 2>&1 || pgrep -f "xray-argo" >/dev/null 2>&1; then
+    echo "active"
+else
+    echo "inactive"
+fi
+echo "---ARGO_META---"
+grep -E '^SB_ARGO_(TRANSPORT|MODE|DOMAIN)=' /etc/sing-box/.sb_state 2>/dev/null || true
 echo "---PORTS---"
 ss -lntu 2>/dev/null | awk '{print $1,$5}' || netstat -lntu 2>/dev/null | awk '{print $1,$4}'
 echo "---IPS---"
@@ -2084,6 +2586,8 @@ sysctl -n net.core.default_qdisc 2>/dev/null || cat /proc/sys/net/core/default_q
 
         sb_status = "inactive"
         argo_status = "inactive"
+        xray_argo_status = "inactive"
+        argo_meta = {}
         ports = []
         ipv4 = ""
         ipv6 = ""
@@ -2103,6 +2607,12 @@ sysctl -n net.core.default_qdisc 2>/dev/null || cat /proc/sys/net/core/default_q
                 lower = line_str.lower()
                 if any(k in lower for k in ("active", "started", "running")) or line_str.isdigit():
                     argo_status = "active"
+            elif current_sec == "---XRAY_ARGO_STATUS---" and line_str:
+                if "active" in line_str.lower() and "inactive" not in line_str.lower():
+                    xray_argo_status = "active"
+            elif current_sec == "---ARGO_META---" and "=" in line_str:
+                k, v = line_str.split("=", 1)
+                argo_meta[k.strip()] = v.strip().strip('"')
             elif current_sec == "---PORTS---" and line_str:
                 ports.append(line_str)
             elif current_sec == "---IPS---" and line_str:
@@ -2124,6 +2634,9 @@ sysctl -n net.core.default_qdisc 2>/dev/null || cat /proc/sys/net/core/default_q
             "latency_ms": latency,
             "singbox_running": (sb_status == "active"),
             "argo_running": (argo_status == "active"),
+            "xray_argo_running": (xray_argo_status == "active"),
+            "argo_transport": argo_meta.get("SB_ARGO_TRANSPORT", ""),
+            "argo_domain": argo_meta.get("SB_ARGO_DOMAIN", ""),
             "ipv4": ipv4,
             "ipv6": ipv6,
             "bbr": bbr_str,
@@ -2180,39 +2693,57 @@ def inspect_all():
     append_task_log(task_id, f"正在对 {len(servers)} 台 VPS 启动健康巡检与延迟探测...", step="准备巡检", progress=5)
 
     def run_all_inspect():
+        from concurrent.futures import ThreadPoolExecutor, as_completed
         total = len(servers)
         online_count = 0
-        for idx, s in enumerate(servers):
-            sid = s.get("id")
-            sname = s.get("name") or s.get("host")
-            pct = int(10 + (idx / total) * 80)
-            append_task_log(task_id, f"[{sname}] ({s.get('host')}:{s.get('port', 22)}) 连接中...", step=f"巡检中 ({idx+1}/{total})", progress=pct)
-            res = inspect_server_sync(s)
-            with config_lock:
-                cur = load_config()
-                for target in cur.get("servers", []):
-                    if str(target.get("id")) == str(sid):
-                        target["last_check_result"] = res
-                        if res.get("success"):
-                            target["status"] = "online" if res.get("singbox_running") else "warning"
-                            target["latency_ms"] = res.get("latency_ms")
-                            if res.get("bbr"):
-                                target["bbr_info"] = res.get("bbr")
-                        else:
-                            target["status"] = "error"
-                        break
-                save_config_unlocked(cur)
+        done_count = 0
+        max_w = min(max(1, int(cfg.get("global", {}).get("concurrency", 5))), total, 12)
+        append_task_log(task_id, f"并发数 {max_w}，开始并行巡检 {total} 台 VPS...", step="并行巡检中", progress=10)
 
-            if res.get("success"):
-                status_desc = "🟢 服务运行中" if res.get("singbox_running") else "🟡 核心进程未在运行"
-                bbr_desc = res.get("bbr") or "未知"
-                append_task_log(task_id, f"[OK] [{sname}] 巡检完成: {status_desc} | 延迟: {res.get('latency_ms')}ms | BBR: {bbr_desc}")
-                if res.get("singbox_running"):
-                    online_count += 1
-            else:
-                append_task_log(task_id, f"[ERR] [{sname}] 巡检失败: {res.get('error')}")
+        def inspect_one(srv):
+            return srv, inspect_server_sync(srv)
 
-        append_task_log(task_id, f"🎉 巡检任务全部完成！正常运行: {online_count}/{total} 台", step="巡检完毕", progress=100)
+        with ThreadPoolExecutor(max_workers=max_w) as ex:
+            futs = [ex.submit(inspect_one, s) for s in servers]
+            for fut in as_completed(futs):
+                s, res = fut.result()
+                done_count += 1
+                sid = s.get("id")
+                sname = s.get("name") or s.get("host")
+                pct = int(10 + (done_count / total) * 85)
+                with config_lock:
+                    cur = load_config()
+                    for target in cur.get("servers", []):
+                        if str(target.get("id")) == str(sid):
+                            target["last_check_result"] = res
+                            if res.get("success"):
+                                target["status"] = "online" if res.get("singbox_running") else "warning"
+                                target["latency_ms"] = res.get("latency_ms")
+                                if res.get("bbr"):
+                                    target["bbr_info"] = res.get("bbr")
+                                if res.get("argo_domain") and target.get("argo_mode") == "quick":
+                                    target["argo_domain"] = res.get("argo_domain")
+                            else:
+                                target["status"] = "error"
+                            break
+                    save_config_unlocked(cur)
+
+                if res.get("success"):
+                    status_desc = "🟢 服务运行中" if res.get("singbox_running") else "🟡 核心进程未在运行"
+                    bbr_desc = res.get("bbr") or "未知"
+                    argo_tag = ""
+                    if res.get("argo_running"):
+                        at = res.get("argo_transport") or s.get("argo_transport") or "argo"
+                        xr = "+XHTTP" if res.get("xray_argo_running") else ""
+                        argo_tag = f" | Argo: {at}{xr}"
+                    append_task_log(task_id, f"[OK] [{sname}] {status_desc} | 延迟: {res.get('latency_ms')}ms | BBR: {bbr_desc}{argo_tag}", step=f"巡检中 ({done_count}/{total})", progress=pct)
+                    if res.get("singbox_running"):
+                        online_count += 1
+                else:
+                    append_task_log(task_id, f"[ERR] [{sname}] 巡检失败: {res.get('error')}", step=f"巡检中 ({done_count}/{total})", progress=pct)
+
+        threading.Thread(target=sync_health_to_sub_panel, daemon=True).start()
+        append_task_log(task_id, f"🎉 并行巡检任务全部完成！正常运行: {online_count}/{total} 台", step="巡检完毕", progress=100)
         finish_task(task_id, success=True)
 
     t = threading.Thread(target=run_all_inspect, daemon=True)
@@ -2236,16 +2767,29 @@ def test_unlock(server_id):
     try:
         runner.connect()
         test_script = r'''
-# Test OpenAI
-OPENAI_CODE="$(curl -s4m6 -o /dev/null -w "%{http_code}" https://android.chat.openai.com/api/v1/rgstr 2>/dev/null || echo "000")"
+UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+# Test OpenAI / ChatGPT
+OPENAI_CODE="$(curl -s4m6 -A "$UA" -o /dev/null -w "%{http_code}" https://ios.chat.openai.com/public-api/mobile/server_status/v1 2>/dev/null || echo "000")"
+# Test Claude
+CLAUDE_CODE="$(curl -s4m6 -A "$UA" -o /dev/null -w "%{http_code}" https://claude.ai/login 2>/dev/null || echo "000")"
+# Test Google Gemini
+GEMINI_BODY="$(curl -s4Lm6 -A "$UA" https://gemini.google.com/ 2>/dev/null | head -c 8000 || true)"
+if echo "$GEMINI_BODY" | grep -qiE '45631641|gemini\.google\.com/app|BardChatUi'; then GEMINI_OK="yes"; else GEMINI_OK="no"; fi
 # Test YouTube
-YT_CODE="$(curl -s4m6 -o /dev/null -w "%{http_code}" https://www.youtube.com 2>/dev/null || echo "000")"
-# Test Netflix
-NF_CODE="$(curl -s4m6 -o /dev/null -w "%{http_code}" https://www.netflix.com/title/80018499 2>/dev/null || echo "000")"
+YT_CODE="$(curl -s4m6 -A "$UA" -o /dev/null -w "%{http_code}" https://www.youtube.com/premium 2>/dev/null || echo "000")"
+# Test Netflix (non-original title)
+NF_CODE="$(curl -s4m6 -A "$UA" -o /dev/null -w "%{http_code}" https://www.netflix.com/title/80018499 2>/dev/null || echo "000")"
+# Test TikTok
+TT_REG="$(curl -s4m6 -A "$UA" https://www.tiktok.com/api/v1/item_list/ 2>/dev/null | grep -oE '"region":"[A-Z]{2}"' | head -n1 | cut -d'"' -f4 || true)"
+if [ -z "$TT_REG" ]; then
+  TT_CODE="$(curl -s4m6 -A "$UA" -o /dev/null -w "%{http_code}" https://www.tiktok.com/ 2>/dev/null || echo "000")"
+else
+  TT_CODE="200:${TT_REG}"
+fi
 
-echo "UNLOCK_RES:{\"openai\":\"$OPENAI_CODE\",\"youtube\":\"$YT_CODE\",\"netflix\":\"$NF_CODE\"}"
+echo "UNLOCK_RES:{\"openai\":\"$OPENAI_CODE\",\"claude\":\"$CLAUDE_CODE\",\"gemini\":\"$GEMINI_OK\",\"youtube\":\"$YT_CODE\",\"netflix\":\"$NF_CODE\",\"tiktok\":\"$TT_CODE\"}"
 '''
-        code, out = runner.run_cmd(test_script, timeout=25)
+        code, out = runner.run_cmd(test_script, timeout=30)
         unlock_info = {}
         for line in out.splitlines():
             if line.startswith("UNLOCK_RES:"):
@@ -2256,13 +2800,25 @@ echo "UNLOCK_RES:{\"openai\":\"$OPENAI_CODE\",\"youtube\":\"$YT_CODE\",\"netflix
 
         # Interpret status
         openai_status = "原生支持" if unlock_info.get("openai") in ["200", "403"] else "受限/阻断"
+        claude_status = "原生支持" if unlock_info.get("claude") in ["200", "302", "403"] else "受限/阻断"
+        gemini_status = "原生支持" if unlock_info.get("gemini") == "yes" else "受限/需分流"
         youtube_status = "解锁" if unlock_info.get("youtube") == "200" else "受限"
         netflix_status = "完整解锁" if unlock_info.get("netflix") == "200" else "仅自制剧/受限"
+        tt_raw = str(unlock_info.get("tiktok") or "")
+        if tt_raw.startswith("200:"):
+            tiktok_status = f"解锁 ({tt_raw.split(':', 1)[1]})"
+        elif tt_raw == "200":
+            tiktok_status = "解锁"
+        else:
+            tiktok_status = "受限"
 
         result = {
             "openai": openai_status,
+            "claude": claude_status,
+            "gemini": gemini_status,
             "youtube": youtube_status,
             "netflix": netflix_status,
+            "tiktok": tiktok_status,
             "raw": unlock_info
         }
 
@@ -2541,8 +3097,12 @@ def batch_import():
             "domain": "",
             "reality_sni": "",
             "argo_enabled": False,
+            "argo_mode": "fixed",
+            "argo_protocol": cfg.get("global", {}).get("default_argo_protocol", "http2"),
             "argo_domain": "",
-            "argo_transport": "ws",
+            "argo_transport": cfg.get("global", {}).get("default_argo_transport", "xhttp"),
+            "argo_xhttp_mode": cfg.get("global", {}).get("default_argo_xhttp_mode", "stream-up"),
+            "argo_xhttp_alpn": cfg.get("global", {}).get("default_argo_xhttp_alpn", "h3"),
             "argo_token": "",
             "status": "online" if item.get("success") else "idle",
             "latency": item.get("latency", 0),
@@ -2613,6 +3173,7 @@ def batch_ops():
     action_names = {
         "restart": f"重启服务: [{s_single_name}]" if single_mode else f"批量重启服务 ({len(targets)}台)",
         "update_core": f"更新Sing-box核心: [{s_single_name}]" if single_mode else f"批量更新Sing-box核心 ({len(targets)}台)",
+        "update_xray": f"更新Xray-Argo核心: [{s_single_name}]" if single_mode else f"批量更新Xray-Argo核心 ({len(targets)}台)",
         "update_cloudflared": f"更新CF隧道核心: [{s_single_name}]" if single_mode else f"批量更新CF隧道核心 ({len(targets)}台)",
         "push_nodes": f"推送节点至订阅管理平台: [{s_single_name}]" if single_mode else f"批量推送节点至订阅管理平台 ({len(targets)}台)",
         "update_script": f"更新sb本地管理脚本: [{s_single_name}]" if single_mode else f"批量更新sb本地管理脚本 ({len(targets)}台)",
@@ -2642,7 +3203,13 @@ def batch_ops():
                     runner.connect()
                     if action == "restart":
                         cmd = r'''
-systemctl restart sing-box 2>/dev/null || rc-service sing-box restart 2>/dev/null || /etc/init.d/sing-box restart 2>/dev/null || true
+for svc in sing-box xray-argo sb-argo-router cloudflared; do
+  if [ -f "/etc/systemd/system/${svc}.service" ]; then
+    systemctl restart "$svc" 2>/dev/null || true
+  elif [ -x "/etc/init.d/${svc}" ]; then
+    rc-service "$svc" restart 2>/dev/null || "/etc/init.d/${svc}" restart 2>/dev/null || true
+  fi
+done
 sleep 1
 if systemctl is-active sing-box >/dev/null 2>&1; then echo "active";
 elif command -v rc-service >/dev/null 2>&1 && rc-service sing-box status 2>/dev/null | grep -qi "started"; then echo "active";
@@ -2651,10 +3218,44 @@ elif pidof sing-box >/dev/null 2>&1 || pgrep -f "sing-box" >/dev/null 2>&1; then
 elif [ -f /run/sing-box.pid ] && kill -0 "$(cat /run/sing-box.pid 2>/dev/null)" 2>/dev/null; then echo "active";
 else rc-service sing-box status 2>/dev/null || systemctl is-active sing-box 2>/dev/null || echo "inactive"; fi
 '''
-                        _, out = runner.run_cmd(cmd, timeout=15)
+                        _, out = runner.run_cmd(cmd, timeout=20)
                         status_ok = any(w in out.lower() for w in ("active", "started", "running")) or any(s.strip().isdigit() for s in out.splitlines() if s.strip())
-                        append_task_log(task_id, f"[{name}] 重启完毕: {'🟢 服务运行中' if status_ok else '🟡 状态待确认'}")
+                        append_task_log(task_id, f"[{name}] 重启完毕 (Sing-box/Xray-Argo/Router/CF): {'🟢 服务运行中' if status_ok else '🟡 状态待确认'}")
                         success_count += 1
+                    elif action == "update_xray":
+                        cmd = r'''
+ARCH="$(uname -m)"
+case "$ARCH" in x86_64) XA="64" ;; aarch64|arm64) XA="arm64-v8a" ;; armv7*) XA="arm32-v7a" ;; 386|i686) XA="32" ;; *) XA="64" ;; esac
+X_URL="https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-${XA}.zip"
+TMP_DIR="$(mktemp -d /tmp/xray_upd_XXXXXX 2>/dev/null || mktemp -d)"
+curl -fsSL --connect-timeout 8 -m 60 "$X_URL" -o "$TMP_DIR/xray.zip" 2>/dev/null || \
+curl -fsSL --connect-timeout 8 -m 60 "https://ghproxy.net/$X_URL" -o "$TMP_DIR/xray.zip" 2>/dev/null || \
+curl -fsSL --connect-timeout 8 -m 60 "https://hub.gitmirror.com/$X_URL" -o "$TMP_DIR/xray.zip" 2>/dev/null || \
+wget -q -T 30 -O "$TMP_DIR/xray.zip" "$X_URL" || true
+if [ -s "$TMP_DIR/xray.zip" ]; then
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -qo "$TMP_DIR/xray.zip" xray -d "$TMP_DIR" 2>/dev/null || unzip -qo "$TMP_DIR/xray.zip" -d "$TMP_DIR" 2>/dev/null || true
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c "import zipfile; z=zipfile.ZipFile('$TMP_DIR/xray.zip'); z.extract('xray', '$TMP_DIR')" 2>/dev/null || true
+  fi
+  if [ -f "$TMP_DIR/xray" ]; then
+    mv -f "$TMP_DIR/xray" /usr/local/bin/xray-argo
+    chmod +x /usr/local/bin/xray-argo
+    systemctl restart xray-argo 2>/dev/null || rc-service xray-argo restart 2>/dev/null || true
+    VER="$(/usr/local/bin/xray-argo version 2>/dev/null | head -n1)"
+    echo "SUCCESS: $VER"
+  else
+    echo "FAIL: 解压 xray 二进制失败"
+  fi
+else
+  echo "FAIL: 下载 Xray-core 失败"
+fi
+rm -rf "$TMP_DIR"
+'''
+                        _, out = runner.run_cmd(cmd, timeout=90)
+                        append_task_log(task_id, f"[{name}] Xray-Argo 核心: {out.strip()[:100]}")
+                        if "SUCCESS:" in out:
+                            success_count += 1
                     elif action == "update_core":
                         cmd = r'''
 ARCH="$(uname -m)"
@@ -2729,11 +3330,23 @@ fi
                         append_task_log(task_id, f"[{name}] Cloudflare隧道核心: {out.strip()[:100]}")
                         success_count += 1
                     elif action == "push_nodes":
-                        cmd = r'''
+                        g_cfg = cfg.get("global", {})
+                        meta = build_server_push_meta(target_srv)
+                        tag_m = (target_srv.get("tag_main") or f"{name}本机").strip()
+                        tag_a = (target_srv.get("tag_argo") or f"{name}优选").strip()
+                        p_url = (g_cfg.get("push_url") or "").strip()
+                        p_tok = (g_cfg.get("push_token") or "").strip()
+                        env_prefix = (
+                            f'AUTO_INSTALL=1 PUSH_URL="{p_url}" PUSH_TOKEN="{p_tok}" '
+                            f'PUSH_TAG_MAIN="{tag_m}" PUSH_TAG_ARGO="{tag_a}" '
+                            f'PUSH_PROBE_ID="{meta["probe_id"]}" PUSH_QUOTA_GB="{meta["quota_gb"]}" '
+                            f'PUSH_EXPIRE="{meta["expire"]}" PUSH_VPS_ID="{meta["vps_id"]}" PUSH_VPS_HOST="{meta["vps_host"]}" '
+                        )
+                        cmd = f'''
 if [ -x /usr/local/bin/sb ]; then
-  /usr/local/bin/sb push 2>&1
+  {env_prefix} /usr/local/bin/sb push 2>&1
 elif [ -f /usr/local/bin/sb ]; then
-  bash /usr/local/bin/sb push 2>&1
+  {env_prefix} bash /usr/local/bin/sb push 2>&1
 else
   echo "FAIL: 未找到 /usr/local/bin/sb 管理脚本"
 fi
@@ -2747,6 +3360,21 @@ fi
                         else:
                             push_ok = ("节点已成功推送" in out_clean or "推送成功" in out_clean) and ("FAIL:" not in out_clean and "推送失败" not in out_clean)
                             pushed_argo_dom = ""
+
+                        push_msg = "推送成功" if push_ok else (out_clean.splitlines()[-1][:120] if out_clean else "推送失败")
+                        cached_ndata = None
+                        if not push_ok and p_url:
+                            append_task_log(task_id, f"[{name}] VPS 直推失败，自动切换【面板中转推送】...")
+                            rel_ok, rel_msg, rel_data = relay_push_server_nodes(target_srv, g_cfg, runner=runner)
+                            cached_ndata = rel_data
+                            if rel_ok:
+                                push_ok = True
+                                push_msg = rel_msg
+                                if rel_data and (rel_data.get("argo") or {}).get("domain"):
+                                    pushed_argo_dom = rel_data["argo"]["domain"]
+                            else:
+                                push_msg = f"直推失败且中转失败: {rel_msg}"
+
                         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         with config_lock:
                             cur_cfg = load_config()
@@ -2754,12 +3382,14 @@ fi
                                 if str(srv_item.get("id")) == str(target_srv.get("id")):
                                     srv_item["last_push_at"] = now_str
                                     srv_item["last_push_status"] = "success" if push_ok else "error"
-                                    srv_item["last_push_msg"] = "推送成功" if push_ok else (out_clean.splitlines()[-1][:120] if out_clean else "推送失败")
+                                    srv_item["last_push_msg"] = push_msg
+                                    if cached_ndata:
+                                        srv_item["cached_nodes_data"] = cached_ndata
                                     if pushed_argo_dom and srv_item.get("argo_mode") == "quick":
                                         srv_item["argo_domain"] = pushed_argo_dom
                                     break
                             save_config_unlocked(cur_cfg)
-                        append_task_log(task_id, f"[{name}] 同步节点 ({'成功' if push_ok else '失败'}): {out_clean[:120]}")
+                        append_task_log(task_id, f"[{name}] 同步节点 ({'成功' if push_ok else '失败'}): {push_msg[:120]}")
                         if push_ok:
                             success_count += 1
                     elif action == "update_script":
@@ -2814,26 +3444,26 @@ if command -v cloudflared >/dev/null 2>&1; then
   cloudflared service uninstall >/dev/null 2>&1 || true
 fi
 
-systemctl stop xray-argo 2>/dev/null || true
-systemctl disable xray-argo 2>/dev/null || true
+systemctl stop xray-argo sb-argo-router sb-hop.service sb-guard.timer sb-guard.service 2>/dev/null || true
+systemctl disable xray-argo sb-argo-router sb-hop.service sb-guard.timer sb-guard.service 2>/dev/null || true
 rc-service xray-argo stop 2>/dev/null || true
 rc-update del xray-argo default 2>/dev/null || true
-
-systemctl stop sb-hop.service 2>/dev/null || true
-systemctl disable sb-hop.service 2>/dev/null || true
+rc-service sb-argo-router stop 2>/dev/null || true
+rc-update del sb-argo-router default 2>/dev/null || true
 
 pkill -9 -f sing-box 2>/dev/null || true
 pkill -9 -f cloudflared 2>/dev/null || true
 pkill -9 -f xray-argo 2>/dev/null || true
+pkill -9 -f sb-argo-router.py 2>/dev/null || true
 
 # 2. 清理系统服务单元文件
 rm -f /etc/systemd/system/sing-box.service* 2>/dev/null || true
 rm -rf /etc/systemd/system/sing-box.service.d 2>/dev/null || true
 rm -f /etc/systemd/system/cloudflared.service* 2>/dev/null || true
 rm -rf /etc/systemd/system/cloudflared.service.d 2>/dev/null || true
-rm -f /etc/systemd/system/xray-argo.service* 2>/dev/null || true
-rm -f /etc/systemd/system/sb-hop.service* 2>/dev/null || true
-rm -f /etc/init.d/sing-box /etc/init.d/cloudflared /etc/init.d/xray-argo 2>/dev/null || true
+rm -f /etc/systemd/system/xray-argo.service* /etc/systemd/system/sb-argo-router.service* 2>/dev/null || true
+rm -f /etc/systemd/system/sb-hop.service* /etc/systemd/system/sb-guard.service /etc/systemd/system/sb-guard.timer 2>/dev/null || true
+rm -f /etc/init.d/sing-box /etc/init.d/cloudflared /etc/init.d/xray-argo /etc/init.d/sb-argo-router 2>/dev/null || true
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload 2>/dev/null || true
@@ -2843,7 +3473,7 @@ fi
 # 3. 删除二进制可执行文件与快捷脚本
 rm -f /usr/local/bin/sing-box /usr/bin/sing-box 2>/dev/null || true
 rm -f /usr/local/bin/sb /usr/bin/sb 2>/dev/null || true
-rm -f /usr/local/bin/sb-hop.sh /usr/local/bin/sb-selfcheck.sh /usr/local/bin/sb-argo-watch.sh 2>/dev/null || true
+rm -f /usr/local/bin/sb-hop.sh /usr/local/bin/sb-selfcheck.sh /usr/local/bin/sb-argo-watch.sh /usr/local/bin/sb-argo-router.py /usr/local/bin/sb-guard.sh 2>/dev/null || true
 rm -f /usr/local/bin/cloudflared /usr/bin/cloudflared 2>/dev/null || true
 rm -f /usr/local/bin/xray-argo /usr/local/bin/xray 2>/dev/null || true
 
@@ -3441,6 +4071,7 @@ def exec_custom_cmd():
 # Periodic Background Inspector Worker
 # ------------------------------------------------------------------------------
 def background_periodic_inspector():
+    from concurrent.futures import ThreadPoolExecutor
     while True:
         try:
             cfg = load_config()
@@ -3449,23 +4080,26 @@ def background_periodic_inspector():
                 interval_min = int(g.get("auto_inspect_interval", 60))
                 servers = cfg.get("servers", [])
                 if servers:
-                    for s in servers:
-                        sid = s.get("id")
-                        res = inspect_server_sync(s)
-                        with config_lock:
-                            cur = load_config()
-                            for target in cur.get("servers", []):
-                                if target.get("id") == sid:
-                                    target["last_check_result"] = res
-                                    if res.get("success"):
-                                        target["status"] = "online" if res.get("singbox_running") else "warning"
-                                        target["latency_ms"] = res.get("latency_ms")
-                                        if res.get("bbr"):
-                                            target["bbr_info"] = res.get("bbr")
-                                    else:
-                                        target["status"] = "error"
-                                    break
-                            save_config_unlocked(cur)
+                    max_w = min(max(1, int(g.get("concurrency", 5))), len(servers), 10)
+                    with ThreadPoolExecutor(max_workers=max_w) as ex:
+                        pairs = list(ex.map(lambda s: (s.get("id"), inspect_server_sync(s)), servers))
+                    with config_lock:
+                        cur = load_config()
+                        res_map = {str(sid): res for sid, res in pairs}
+                        for target in cur.get("servers", []):
+                            res = res_map.get(str(target.get("id")))
+                            if res is None:
+                                continue
+                            target["last_check_result"] = res
+                            if res.get("success"):
+                                target["status"] = "online" if res.get("singbox_running") else "warning"
+                                target["latency_ms"] = res.get("latency_ms")
+                                if res.get("bbr"):
+                                    target["bbr_info"] = res.get("bbr")
+                            else:
+                                target["status"] = "error"
+                        save_config_unlocked(cur)
+                    sync_health_to_sub_panel()
                 time.sleep(max(interval_min * 60, 60))
             else:
                 time.sleep(30)
@@ -3872,6 +4506,8 @@ def api_komari_remove(server_id):
             runner.run_cmd("systemctl stop komari-agent 2>/dev/null; systemctl disable komari-agent 2>/dev/null; rm -f /opt/komari/agent /etc/systemd/system/komari-agent.service; systemctl daemon-reload; echo OK", timeout=60)
         except Exception:
             pass
+        finally:
+            runner.close()
     threading.Thread(target=uninstall_worker, daemon=True).start()
 
     with config_lock:
