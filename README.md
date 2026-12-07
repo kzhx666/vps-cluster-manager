@@ -1,6 +1,17 @@
 # 多 VPS 集群一键批量安装与巡检控制台 (VPS Cluster Manager)
 
-> 🚀 **统一配置与个性化定制兼备的高效集群管理工具**。专为多台海外 VPS、NAT 受限主机、纯净 Alpine 机器设计，一键批量部署 Sing-box 核心王牌协议（VLESS-Reality / Hysteria 2 / TUIC v5 / Cloudflare Argo），并无缝与 **[cf-node-manager-plus](https://github.com/kzhx666/cf-node-manager-plus)** 节点管理平台、**[Komari](https://github.com/komari-monitor/komari)** 服务器探针双向联动。
+> 🚀 **统一配置与个性化定制兼备的高效集群管理工具**。专为多台海外 VPS、NAT 受限主机、纯净 Alpine 机器设计，一键批量部署 Sing-box 核心王牌协议（VLESS-Reality / Hysteria 2 / TUIC v5 / AnyTLS / Snell v6 / Cloudflare Argo `VLESS + XHTTP + H3 + stream-up`），并无缝与 **[sb-install-plus](https://github.com/kzhx666/sb-install-plus)**、**[cf-node-manager-plus](https://github.com/kzhx666/cf-node-manager-plus)** 订阅平台及 **[Komari](https://github.com/komari-monitor/komari)** 探针形成全自动闭环生态。
+
+---
+
+## 🆕 最新版本核心升级
+
+- ☁️ **Cloudflare Argo 隧道支持 `XHTTP + H3 + stream-up`**：全局与单机均可自由选择 `VLESS + XHTTP + H3 + stream-up`（默认推荐）、`XHTTP-H3 + WS 全协议同开` 或 `经典 VLESS+Trojan WS 0-RTT`，并支持 `stream-up` / `auto` / `packet-up` / `stream-one` 模式与批量升级 Xray-Argo 核心；
+- 🔗 **节点实时预览与面板中转兜底推送**：每台 VPS 卡片新增「🔗 节点」预览弹窗，一键复制单条 URI、全部链接、Mihomo YAML；部署或推送时自动携带 Komari 探针 UUID、流量上限与到期日元数据，若 VPS 无法直连订阅面板（如纯 IPv6 机或内网部署）自动切换**集群面板中转补推**；
+- 🔄 **三项目一键生态联动同步 (`/api/ecosystem/sync`)**：一键将 Komari 探针地址/API Key、本集群面板跳转入口及全集群健康/国内探活/送中/到期状态同步至 `cf-node-manager-plus`；
+- ⚡ **并发巡检与批量国内探活加速**：全网巡检与定时巡检升级为多线程并发，批量国内探活改为单 SSH 会话分片探测（10x 提速），并新增国内探活探针 UI 配置表单；
+- 🧪 **AI & 流媒体解锁检测增强**：一站式检测 OpenAI (ChatGPT)、Claude、Google Gemini、YouTube Premium、Netflix、TikTok 解锁状态；
+- 🛠️ **前端稳定性修复**：补全手动匹配 Komari 探针弹窗逻辑，修复按钮重复绑定事件导致的重复提交问题。
 
 ---
 

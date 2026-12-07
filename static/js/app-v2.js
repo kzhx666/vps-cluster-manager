@@ -887,18 +887,20 @@ function renderServers() {
     const diskDetail = (ku && ku.disk_used!=null) ? `${fmtBytes(Number(ku.disk_used))}/${fmtBytes(Number(ku.disk_total))}` : '';
 
     // 详情菜单内容（次要信息收进来）
+    const argoTransTag = (s.argo_transport || 'xhttp') === 'xhttp' ? 'XHTTP-H3' : ((s.argo_transport || '') === 'both' ? 'XHTTP-H3+WS' : 'WS');
     const tagText = [
       s.port_mode === 'nat' && s.port_range ? `NAT ${s.port_range}` : '全端口',
       s.domain ? `TLS ${s.domain}` : 'ECC 自签',
-      s.argo_enabled ? `Argo ${s.argo_domain||'quick'}` : '',
+      s.argo_enabled ? `Argo(${argoTransTag}) ${s.argo_domain||'quick'}` : '',
       bbrLabel(s)
     ].filter(Boolean).join(' · ');
     const detailItems = `
+      <button class="menu-item" onclick="openServerNodesModal('${s.id}')">🔗 查看/复制节点链接</button>
       <button class="menu-item" onclick="checkEnvServer('${s.id}')">🔍 测环境</button>
       <button class="menu-item" onclick="cnCheckServer('${s.id}')">🇨🇳 国内探活</button>
       <button class="menu-item" onclick="ispPingOne('${s.id}')">📶 三网延迟</button>
       <button class="menu-item" onclick="inspectSingleServer('${s.id}')">🩺 巡检</button>
-      <button class="menu-item" onclick="restartSingleServer('${s.id}')">🔄 重启 Sing-box</button>
+      <button class="menu-item" onclick="restartSingleServer('${s.id}')">🔄 重启服务</button>
       <button class="menu-item" onclick="testUnlockServer('${s.id}')">🧪 解锁测试</button>
       <button class="menu-item" onclick="openCmdForSingleServer('${s.id}')">💻 远程命令</button>
       <button class="menu-item" onclick="refreshKomariStatus(true)">📊 刷新探针数据</button>
@@ -963,6 +965,7 @@ function renderServers() {
 
       <div class="v4-actions">
         <button class="btn btn-sm btn-primary" onclick="deploySingleServer('${s.id}')">⚡ 部署</button>
+        <button class="btn btn-sm btn-secondary" onclick="openServerNodesModal('${s.id}')" title="查看/复制节点链接、Mihomo YAML 或中转推送">🔗 节点</button>
         <button class="btn btn-sm btn-secondary" onclick="openArchiveModal('${s.id}')">💰 档案</button>
         <div class="more-wrap">
           <button class="btn btn-sm btn-secondary more-btn" onclick="event.stopPropagation();toggleCardMenu(this)">详情 ▾</button>
@@ -992,29 +995,74 @@ document.addEventListener('click', function(e) {
   if (!e.target.closest('.more-wrap')) document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
 });
 
-
-function toggleCardMenu(btn) {
-  const menu = btn.nextElementSibling;
-  const isOpen = menu && menu.classList.contains('open');
-  document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
-  if (menu && !isOpen) menu.classList.add('open');
+// 手动匹配 Komari 探针节点
+let _manualLinkSelectedUuid = '';
+async function openManualLink(serverId) {
+  const s = (state.config.servers || []).find(x => String(x.id) === String(serverId));
+  if (!s) return;
+  document.getElementById('link-server-id').value = serverId;
+  document.getElementById('link-server-name').textContent = s.name || s.host;
+  const searchEl = document.getElementById('link-search');
+  if (searchEl) searchEl.value = '';
+  _manualLinkSelectedUuid = s.komari_uuid || '';
+  const box = document.getElementById('link-options');
+  if (box) box.innerHTML = '<div style="padding:12px;color:var(--text-dim);font-size:12px;">正在拉取探针节点列表...</div>';
+  openModal('modal-manual-link');
+  await refreshKomariStatus(true);
+  renderLinkOptions();
 }
-window.toggleCardMenu = toggleCardMenu;
-document.addEventListener('click', function(e) {
-  if (!e.target.closest('.more-wrap')) document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
-});
+window.openManualLink = openManualLink;
 
-
-function toggleCardMenu(btn) {
-  const menu = btn.nextElementSibling;
-  const isOpen = menu && menu.classList.contains('open');
-  document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
-  if (menu && !isOpen) menu.classList.add('open');
+function renderLinkOptions() {
+  const box = document.getElementById('link-options');
+  if (!box) return;
+  const kw = (document.getElementById('link-search')?.value || '').trim().toLowerCase();
+  const list = Object.values(komariStatus || {}).filter(n => {
+    if (!kw) return true;
+    return (n.name || '').toLowerCase().includes(kw) || (n.uuid || '').toLowerCase().includes(kw);
+  });
+  if (!list.length) {
+    box.innerHTML = '<div style="padding:12px;color:var(--text-dim);font-size:12px;">暂无可匹配的探针节点，请先在全局配置中设置 Komari API Key。</div>';
+    return;
+  }
+  box.innerHTML = list.map(n => {
+    const sel = String(n.uuid) === String(_manualLinkSelectedUuid);
+    const dot = n.online ? '🟢' : '⚪';
+    const bound = n.server_id ? ' <span style="opacity:.7;font-size:11px;">(已关联)</span>' : '';
+    return `<label style="display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:6px;cursor:pointer;background:${sel?'rgba(6,182,212,0.14)':'transparent'};">
+      <input type="radio" name="manual-link-radio" value="${escapeHtml(n.uuid)}" ${sel?'checked':''} onchange="_manualLinkSelectedUuid=this.value">
+      <span style="flex:1;font-size:13px;">${dot} <strong>${escapeHtml(n.name||n.uuid)}</strong>${bound}</span>
+      <code style="font-size:11px;color:var(--text-dim);">${escapeHtml((n.uuid||'').slice(0,8))}</code>
+    </label>`;
+  }).join('');
 }
-window.toggleCardMenu = toggleCardMenu;
-document.addEventListener('click', function(e) {
-  if (!e.target.closest('.more-wrap')) document.querySelectorAll('.card-menu.open').forEach(m => m.classList.remove('open'));
-});
+window.renderLinkOptions = renderLinkOptions;
+
+async function saveManualLink() {
+  const serverId = document.getElementById('link-server-id')?.value;
+  const checked = document.querySelector('input[name="manual-link-radio"]:checked');
+  const uuid = (checked ? checked.value : _manualLinkSelectedUuid || '').trim();
+  if (!serverId || !uuid) {
+    showToast('请先选择一个探针节点', 'warning');
+    return;
+  }
+  try {
+    const r = await fetch('/api/komari/link/' + encodeURIComponent(serverId), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uuid })
+    });
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || '匹配失败');
+    showToast('✅ ' + d.message, 'success');
+    closeModal('modal-manual-link');
+    await loadConfig();
+    await refreshKomariStatus(true);
+  } catch (e) {
+    showToast('❌ ' + e.message, 'error');
+  }
+}
+window.saveManualLink = saveManualLink;
 
 
 // ------------------------------------------------------------------------------
@@ -1650,10 +1698,10 @@ document.addEventListener('click', function(e) {
 document.addEventListener('DOMContentLoaded', () => {
   loadFxRates();  // 拉取实时汇率, 用于价格人民币换算
   loadConfig();
-  // Komari: 自动加载配置+探针状态，并每60秒静默刷新
+  // Komari: 自动加载配置+探针状态，仅在页面可见时每15秒静默刷新
   loadKomariConfig();
   setTimeout(() => refreshKomariStatus(true), 800);
-  setInterval(() => refreshKomariStatus(true), 10000);
+  setInterval(() => { if (!document.hidden) refreshKomariStatus(true); }, 15000);
 
   // Search input & clear button
   const searchInput = document.getElementById('search-input');
@@ -1688,15 +1736,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Top action buttons
-  document.getElementById('btn-global-config')?.addEventListener('click', openGlobalConfigModal);
-  document.getElementById('btn-save-global-config')?.addEventListener('click', saveGlobalConfig);
+  // Top action buttons (avoid duplicating inline onclick handlers in index.html)
   document.getElementById('btn-test-push-target')?.addEventListener('click', testPushTarget);
 
-  document.getElementById('btn-add-server')?.addEventListener('click', () => openServerModal(null));
-  document.getElementById('btn-save-server')?.addEventListener('click', saveServer);
-
-  document.getElementById('btn-batch-import')?.addEventListener('click', openBatchImportModal);
   document.getElementById('btn-batch-test')?.addEventListener('click', doBatchConnectivityTest);
   document.getElementById('btn-do-batch-import')?.addEventListener('click', () => doBatchImport(false));
   document.getElementById('btn-do-batch-import-valid')?.addEventListener('click', () => doBatchImport(true));
@@ -1829,6 +1871,8 @@ function openGlobalConfigModal() {
   const g = state.config.global || {};
   document.getElementById('cfg-push-url').value = g.push_url || '';
   document.getElementById('cfg-push-token').value = g.push_token || '';
+  const clusterUrlEl = document.getElementById('cfg-cluster-public-url');
+  if (clusterUrlEl) clusterUrlEl.value = g.cluster_public_url || '';
   document.getElementById('cfg-auto-push').checked = g.auto_push !== false;
   document.getElementById('cfg-cf-dns-token').value = g.cf_dns_token || '';
 
@@ -1846,6 +1890,10 @@ function openGlobalConfigModal() {
   if (warpModeEl) warpModeEl.value = g.default_warp_mode || 'off';
   const argoProtoEl = document.getElementById('cfg-argo-protocol');
   if (argoProtoEl) argoProtoEl.value = g.default_argo_protocol || 'http2';
+  const argoTransEl = document.getElementById('cfg-argo-transport');
+  if (argoTransEl) argoTransEl.value = g.default_argo_transport || 'xhttp';
+  const argoXmodeEl = document.getElementById('cfg-argo-xhttp-mode');
+  if (argoXmodeEl) argoXmodeEl.value = g.default_argo_xhttp_mode || 'stream-up';
 
   document.getElementById('cfg-script-url').value = g.install_script_url || '';
   const hopInput = document.getElementById('cfg-default-hop-range');
@@ -1854,6 +1902,12 @@ function openGlobalConfigModal() {
 
   document.getElementById('cfg-auto-inspect').checked = g.auto_inspect === true;
   document.getElementById('cfg-auto-inspect-interval').value = g.auto_inspect_interval || 60;
+
+  if (document.getElementById('cfg-cn-probe-enabled')) document.getElementById('cfg-cn-probe-enabled').checked = !!g.cn_probe_enabled;
+  if (document.getElementById('cfg-cn-probe-host')) document.getElementById('cfg-cn-probe-host').value = g.cn_probe_host || '';
+  if (document.getElementById('cfg-cn-probe-port')) document.getElementById('cfg-cn-probe-port').value = g.cn_probe_port || 22;
+  if (document.getElementById('cfg-cn-probe-user')) document.getElementById('cfg-cn-probe-user').value = g.cn_probe_user || 'root';
+  if (document.getElementById('cfg-cn-probe-password')) document.getElementById('cfg-cn-probe-password').value = g.cn_probe_password || '';
 
   const adminPwdInput = document.getElementById('cfg-admin-password');
   if (adminPwdInput) adminPwdInput.value = '';
@@ -1900,6 +1954,7 @@ async function saveGlobalConfig() {
   const payload = {
     push_url: document.getElementById('cfg-push-url').value.trim(),
     push_token: document.getElementById('cfg-push-token').value.trim(),
+    cluster_public_url: document.getElementById('cfg-cluster-public-url') ? document.getElementById('cfg-cluster-public-url').value.trim() : '',
     auto_push: document.getElementById('cfg-auto-push').checked,
     cf_dns_token: document.getElementById('cfg-cf-dns-token').value.trim(),
     default_protocols: {
@@ -1912,11 +1967,18 @@ async function saveGlobalConfig() {
     default_snell_mode: document.getElementById('cfg-snell-mode') ? document.getElementById('cfg-snell-mode').value : 'default',
     default_warp_mode: document.getElementById('cfg-warp-mode') ? document.getElementById('cfg-warp-mode').value : 'off',
     default_argo_protocol: document.getElementById('cfg-argo-protocol') ? document.getElementById('cfg-argo-protocol').value : 'http2',
+    default_argo_transport: document.getElementById('cfg-argo-transport') ? document.getElementById('cfg-argo-transport').value : 'xhttp',
+    default_argo_xhttp_mode: document.getElementById('cfg-argo-xhttp-mode') ? document.getElementById('cfg-argo-xhttp-mode').value : 'stream-up',
     default_hop_range: document.getElementById('cfg-default-hop-range') ? document.getElementById('cfg-default-hop-range').value.trim() : '30000-32000',
     install_script_url: document.getElementById('cfg-script-url').value.trim(),
     concurrency: parseInt(document.getElementById('cfg-concurrency').value) || 5,
     auto_inspect: document.getElementById('cfg-auto-inspect').checked,
     auto_inspect_interval: parseInt(document.getElementById('cfg-auto-inspect-interval').value) || 60,
+    cn_probe_enabled: document.getElementById('cfg-cn-probe-enabled') ? document.getElementById('cfg-cn-probe-enabled').checked : false,
+    cn_probe_host: document.getElementById('cfg-cn-probe-host') ? document.getElementById('cfg-cn-probe-host').value.trim() : '',
+    cn_probe_port: parseInt(document.getElementById('cfg-cn-probe-port')?.value) || 22,
+    cn_probe_user: document.getElementById('cfg-cn-probe-user') ? (document.getElementById('cfg-cn-probe-user').value.trim() || 'root') : 'root',
+    cn_probe_password: document.getElementById('cfg-cn-probe-password') ? document.getElementById('cfg-cn-probe-password').value : '',
     admin_password: document.getElementById('cfg-admin-password') ? document.getElementById('cfg-admin-password').value.trim() : '',
     login_path: document.getElementById('cfg-login-path') ? document.getElementById('cfg-login-path').value.trim() : 'login',
     stealth_mode: document.getElementById('cfg-stealth-mode') ? document.getElementById('cfg-stealth-mode').checked : false
@@ -2021,6 +2083,8 @@ function openServerModal(serverId = null) {
     document.getElementById('srv-argo-enabled').checked = !!server.argo_enabled;
     if (document.getElementById('srv-argo-mode')) document.getElementById('srv-argo-mode').value = server.argo_mode || 'fixed';
     if (document.getElementById('srv-argo-protocol')) document.getElementById('srv-argo-protocol').value = server.argo_protocol || 'http2';
+    if (document.getElementById('srv-argo-transport')) document.getElementById('srv-argo-transport').value = server.argo_transport || (state.config?.global?.default_argo_transport) || 'xhttp';
+    if (document.getElementById('srv-argo-xhttp-mode')) document.getElementById('srv-argo-xhttp-mode').value = server.argo_xhttp_mode || (state.config?.global?.default_argo_xhttp_mode) || 'stream-up';
     document.getElementById('srv-argo-domain').value = server.argo_domain || '';
     document.getElementById('srv-argo-token').value = server.argo_token || '';
 
@@ -2029,6 +2093,7 @@ function openServerModal(serverId = null) {
     document.getElementById('grp-private-key').style.display = isKey ? 'block' : 'none';
     document.getElementById('grp-argo-details').style.display = server.argo_enabled ? 'block' : 'none';
     toggleArgoModeFields();
+    toggleArgoTransportFields();
   } else {
     // New server defaults
     document.getElementById('srv-name').value = '';
@@ -2052,6 +2117,8 @@ function openServerModal(serverId = null) {
     document.getElementById('srv-argo-enabled').checked = false;
     if (document.getElementById('srv-argo-mode')) document.getElementById('srv-argo-mode').value = 'fixed';
     if (document.getElementById('srv-argo-protocol')) document.getElementById('srv-argo-protocol').value = (state.config && state.config.global && state.config.global.default_argo_protocol) || 'http2';
+    if (document.getElementById('srv-argo-transport')) document.getElementById('srv-argo-transport').value = (state.config && state.config.global && state.config.global.default_argo_transport) || 'xhttp';
+    if (document.getElementById('srv-argo-xhttp-mode')) document.getElementById('srv-argo-xhttp-mode').value = (state.config && state.config.global && state.config.global.default_argo_xhttp_mode) || 'stream-up';
     document.getElementById('srv-argo-domain').value = '';
     document.getElementById('srv-argo-token').value = '';
 
@@ -2059,6 +2126,7 @@ function openServerModal(serverId = null) {
     document.getElementById('grp-private-key').style.display = 'none';
     document.getElementById('grp-argo-details').style.display = 'none';
     toggleArgoModeFields();
+    toggleArgoTransportFields();
   }
 
   updateNatPreview();
@@ -2080,6 +2148,14 @@ function toggleArgoModeFields() {
   quickTipEl.style.display = isQuick ? 'block' : 'none';
 }
 window.toggleArgoModeFields = toggleArgoModeFields;
+
+function toggleArgoTransportFields() {
+  const transEl = document.getElementById('srv-argo-transport');
+  const xmodeWrap = document.getElementById('grp-argo-xhttp-mode');
+  if (!transEl || !xmodeWrap) return;
+  xmodeWrap.style.display = (transEl.value === 'ws') ? 'none' : 'block';
+}
+window.toggleArgoTransportFields = toggleArgoTransportFields;
 
 function updateNatPreview() {
   const mode = document.getElementById('srv-port-mode').value;
@@ -2195,7 +2271,9 @@ async function saveServer() {
       argo_mode: document.getElementById('srv-argo-mode') ? document.getElementById('srv-argo-mode').value : 'fixed',
       argo_protocol: document.getElementById('srv-argo-protocol') ? document.getElementById('srv-argo-protocol').value : 'http2',
       argo_domain: document.getElementById('srv-argo-domain').value.trim(),
-      argo_transport: 'ws',
+      argo_transport: document.getElementById('srv-argo-transport') ? document.getElementById('srv-argo-transport').value : 'xhttp',
+      argo_xhttp_mode: document.getElementById('srv-argo-xhttp-mode') ? document.getElementById('srv-argo-xhttp-mode').value : 'stream-up',
+      argo_xhttp_alpn: 'h3',
       argo_token: cleanArgoToken(document.getElementById('srv-argo-token').value)
     };
 
@@ -2392,12 +2470,10 @@ async function testUnlockServer(serverId) {
   const subEl = document.getElementById('unlock-modal-subtitle');
   if (subEl) subEl.textContent = host ? `正在从 ${host} 远程执行测速与风控穿透校验...` : '正在远程执行测速与风控穿透校验...';
   
-  const openaiEl = document.getElementById('unlock-val-openai');
-  if (openaiEl) { openaiEl.textContent = '测试中...'; openaiEl.className = 'unlock-card-status badge-info'; }
-  const ytEl = document.getElementById('unlock-val-youtube');
-  if (ytEl) { ytEl.textContent = '测试中...'; ytEl.className = 'unlock-card-status badge-info'; }
-  const nfEl = document.getElementById('unlock-val-netflix');
-  if (nfEl) { nfEl.textContent = '测试中...'; nfEl.className = 'unlock-card-status badge-info'; }
+  ['unlock-val-openai', 'unlock-val-claude', 'unlock-val-gemini', 'unlock-val-youtube', 'unlock-val-netflix', 'unlock-val-tiktok'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = '测试中...'; el.className = 'unlock-card-status badge-info'; }
+  });
 
   openModal('modal-unlock');
 
@@ -2411,14 +2487,18 @@ async function testUnlockServer(serverId) {
       const setVal = (elId, text) => {
         const el = document.getElementById(elId);
         if (el) {
-          el.textContent = text;
-          el.className = 'unlock-card-status ' + (text.includes('解锁') || text.includes('原生') ? 'badge-success' : 'badge-danger');
+          const t = text || '未知';
+          el.textContent = t;
+          el.className = 'unlock-card-status ' + (t.includes('解锁') || t.includes('原生') ? 'badge-success' : 'badge-danger');
         }
       };
 
       setVal('unlock-val-openai', u.openai);
+      setVal('unlock-val-claude', u.claude);
+      setVal('unlock-val-gemini', u.gemini);
       setVal('unlock-val-youtube', u.youtube);
       setVal('unlock-val-netflix', u.netflix);
+      setVal('unlock-val-tiktok', u.tiktok);
       loadConfig();
     } else {
       if (subEl) subEl.textContent = `测试失败: ${data.message}`;
@@ -2616,13 +2696,17 @@ async function triggerBatchOp(action, targetIds = null) {
       title: '批量升级 Sing-box 核心', 
       confirm: `确定要在 ${scopeText} 上并发升级 Sing-box 官方最新稳定版核心吗？` 
     },
+    update_xray: {
+      title: '批量升级 Xray-Argo 核心 (XHTTP+H3)',
+      confirm: `确定要在 ${scopeText} 上并发升级 Xray-Argo (VLESS+XHTTP+H3+stream-up) 伴侣核心至最新版本吗？`
+    },
     update_cloudflared: { 
       title: '批量升级 Cloudflare 隧道 (cloudflared)', 
       confirm: `确定要在 ${scopeText} 上并发升级 Cloudflare 隧道核心 (cloudflared) 至最新官方稳定版吗？` 
     },
     push_nodes: { 
       title: '批量推送节点至订阅管理平台', 
-      confirm: `确定要让 ${scopeText} 重新将本机所有可用节点（Reality / Hysteria2 / TUIC / Argo VLESS+WS）同步推送到订阅管理平台吗？` 
+      confirm: `确定要让 ${scopeText} 将本机所有节点（含 Argo XHTTP+H3 / WS 与探针配额元数据）同步推送到订阅管理平台吗？（直推失败时自动由本面板中转补推）` 
     },
     update_script: { 
       title: '批量更新 sb 本地运维脚本', 
@@ -3277,3 +3361,135 @@ window.warpUninstall = warpUninstall;
 window.warpDeploy = warpDeploy;
 window.runSendzhongCheck = runSendzhongCheck;
 window.cnCheckAll = cnCheckAll;
+
+// ===== 实时节点链接预览与面板中转推送 =====
+let _activeNodesData = null;
+
+async function openServerNodesModal(serverId) {
+  const s = (state.config.servers || []).find(x => String(x.id) === String(serverId));
+  if (!s) return;
+  document.getElementById('nodes-modal-server-id').value = serverId;
+  document.getElementById('nodes-modal-server-name').textContent = s.name || s.host;
+  document.getElementById('nodes-modal-meta').textContent = `${s.host} · 正在加载节点配置...`;
+  _activeNodesData = null;
+  openModal('modal-server-nodes');
+  await refreshServerNodesModal(false);
+}
+window.openServerNodesModal = openServerNodesModal;
+
+async function refreshServerNodesModal(forceRefresh = true) {
+  const serverId = document.getElementById('nodes-modal-server-id')?.value;
+  if (!serverId) return;
+  const loadingEl = document.getElementById('nodes-modal-loading');
+  const contentEl = document.getElementById('nodes-modal-content');
+  if (loadingEl) loadingEl.style.display = 'block';
+  if (contentEl) contentEl.style.opacity = '0.45';
+  try {
+    const url = `/api/server/nodes/${encodeURIComponent(serverId)}${forceRefresh ? '?refresh=1' : ''}`;
+    const res = await fetch(url);
+    const d = await res.json();
+    if (!d.success) {
+      showToast(d.message || '提取节点失败', 'error');
+      document.getElementById('nodes-modal-meta').textContent = d.message || '提取失败';
+      return;
+    }
+    _activeNodesData = d.data || {};
+    renderServerNodesModal(_activeNodesData, d.cached);
+    if (forceRefresh) showToast('✅ 已从 VPS 实时刷新节点链接', 'success');
+  } catch (e) {
+    showToast('拉取节点出错: ' + e.message, 'error');
+  } finally {
+    if (loadingEl) loadingEl.style.display = 'none';
+    if (contentEl) contentEl.style.opacity = '1';
+  }
+}
+window.refreshServerNodesModal = refreshServerNodesModal;
+
+function renderServerNodesModal(data, isCached) {
+  const mainNodes = data.main_nodes || [];
+  const argoNodes = data.argo_nodes || [];
+  const argo = data.argo || {};
+  document.getElementById('nodes-argo-count').textContent = argoNodes.length;
+  document.getElementById('nodes-main-count').textContent = mainNodes.length;
+  const metaParts = [];
+  if (argo.domain) metaParts.push(`Argo: ${argo.domain} (${argo.transport || 'xhttp'}${argo.xhttp_mode ? ' / ' + argo.xhttp_mode : ''})`);
+  if (data.fetched_at) metaParts.push(`${isCached ? '缓存于' : '实时拉取于'} ${data.fetched_at}`);
+  document.getElementById('nodes-modal-meta').textContent = metaParts.join(' · ') || '已加载节点';
+
+  const mkRow = (uri) => {
+    const hashIdx = uri.lastIndexOf('#');
+    const tag = hashIdx > -1 ? decodeURIComponent(uri.slice(hashIdx + 1)) : uri.split('://')[0];
+    const encoded = encodeURIComponent(uri);
+    return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;border:1px solid var(--border-subtle,rgba(255,255,255,.1));background:rgba(255,255,255,.02);">
+      <span class="badge badge-info badge-sm" style="flex-shrink:0;">${escapeHtml(tag)}</span>
+      <code style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--text-dim);">${escapeHtml(uri)}</code>
+      <button class="btn btn-sm btn-secondary" style="flex-shrink:0;" onclick="copyToClipboard(decodeURIComponent('${encoded}'),'已复制 ${escapeHtml(tag)} 节点链接')">复制</button>
+    </div>`;
+  };
+  document.getElementById('nodes-argo-list').innerHTML = argoNodes.length
+    ? argoNodes.map(mkRow).join('')
+    : '<div style="font-size:12px;color:var(--text-dim);padding:4px 0;">未启用或暂无 Argo 隧道节点</div>';
+  document.getElementById('nodes-main-list').innerHTML = mainNodes.length
+    ? mainNodes.map(mkRow).join('')
+    : '<div style="font-size:12px;color:var(--text-dim);padding:4px 0;">暂无直连主节点</div>';
+  document.getElementById('nodes-mihomo-yaml').value = data.mihomo || '';
+}
+
+function copyAllServerNodeLinks() {
+  if (!_activeNodesData) { showToast('请先等待节点加载完成', 'warning'); return; }
+  const all = [...(_activeNodesData.argo_nodes || []), ...(_activeNodesData.main_nodes || [])];
+  if (!all.length) { showToast('当前没有可复制的节点链接', 'warning'); return; }
+  copyToClipboard(all.join('\n'), `已复制全部 ${all.length} 条节点链接`);
+}
+window.copyAllServerNodeLinks = copyAllServerNodeLinks;
+
+function copyServerMihomoYaml() {
+  const yaml = document.getElementById('nodes-mihomo-yaml')?.value || '';
+  if (!yaml.trim()) { showToast('当前没有 Mihomo YAML 配置', 'warning'); return; }
+  copyToClipboard(yaml, '已复制 Mihomo / Clash Meta YAML 配置');
+}
+window.copyServerMihomoYaml = copyServerMihomoYaml;
+
+async function relayPushFromNodesModal() {
+  const serverId = document.getElementById('nodes-modal-server-id')?.value;
+  if (!serverId) return;
+  const btn = document.getElementById('btn-relay-push-node');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在中转推送...'; }
+  try {
+    const res = await fetch(`/api/server/nodes/${encodeURIComponent(serverId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'relay_push' })
+    });
+    const d = await res.json();
+    if (d.success) {
+      showToast('✅ ' + (d.message || '面板中转推送成功'), 'success');
+      if (d.data) { _activeNodesData = d.data; renderServerNodesModal(d.data, false); }
+      loadConfig();
+    } else {
+      showToast('❌ ' + (d.message || '中转推送失败'), 'error');
+    }
+  } catch (e) {
+    showToast('中转推送异常: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🚀 面板中转推送至订阅平台'; }
+  }
+}
+window.relayPushFromNodesModal = relayPushFromNodesModal;
+
+// ===== 三项目生态一键联动同步 (Komari 探针 + 集群健康状态 -> 订阅面板) =====
+async function syncEcosystemToSubPanel() {
+  showToast('🔗 正在同步 Komari 探针配置与集群健康状态至订阅管理面板...', 'info');
+  try {
+    const res = await fetch('/api/ecosystem/sync', { method: 'POST' });
+    const d = await res.json();
+    if (d.success) {
+      showToast('✅ ' + (d.message || '生态联动同步完成'), 'success');
+    } else {
+      showToast('⚠️ ' + (d.message || '同步未完成'), 'warning');
+    }
+  } catch (e) {
+    showToast('联动同步异常: ' + e.message, 'error');
+  }
+}
+window.syncEcosystemToSubPanel = syncEcosystemToSubPanel;
