@@ -225,9 +225,45 @@ window.restoreFromClientBackup = restoreFromClientBackup;
 // ------------------------------------------------------------------------------
 // 资产概览：总价值 / 即将到期 / 月均支出 / 单机成本（汇率折算人民币）
 // ------------------------------------------------------------------------------
-const FX_TO_CNY = { '¥': 1, '￥': 1, 'CNY': 1, 'rmb': 1,
+// 实时汇率 (USD/EUR -> CNY), 后端 /api/fx 6小时缓存, 失败回退默认值
+const FX_TO_CNY = { '¥': 1, '￥': 1, 'CNY': 1, 'rmb': 1, 'RMB': 1,
                    '$': 7.2, 'USD': 7.2, 'usd': 7.2,
                    '€': 7.8, 'EUR': 7.8, 'eur': 7.8 };
+let _fxMeta = { source: 'fallback', time: null };
+async function loadFxRates() {
+  try {
+    const r = await fetch('/api/fx', { cache: 'no-store' });
+    const d = await r.json();
+    if (d && d.success && d.rates) {
+      const usd = Number(d.rates.USD) || 7.2;
+      const eur = Number(d.rates.EUR) || 7.8;
+      FX_TO_CNY['$'] = FX_TO_CNY['USD'] = FX_TO_CNY['usd'] = usd;
+      FX_TO_CNY['€'] = FX_TO_CNY['EUR'] = FX_TO_CNY['eur'] = eur;
+      _fxMeta = { source: d.source || 'api', time: new Date().toLocaleString('zh-CN') };
+      if (typeof updateAssetOverview === 'function') updateAssetOverview();
+      if (typeof renderServers === 'function') renderServers();
+      if (typeof renderExpirePanel === 'function') renderExpirePanel();
+    }
+  } catch (e) { /* 静默回退默认值 */ }
+}
+function cnyText(price, cur) {
+  const n = Number(price);
+  if (isNaN(n) || n === 0) return '';
+  const c = String(cur || '¥').trim();
+  if (FX_TO_CNY[c] === 1) return '';
+  const v = n * (FX_TO_CNY[c] || 1);
+  return ' ≈ ¥' + (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+}
+// 编辑弹窗价格预览: 输入价格/切换币种时实时显示人民币
+function updatePricePreview() {
+  const el = document.getElementById('arch-price-preview');
+  if (!el) return;
+  const p = document.getElementById('arch-price').value;
+  const c = document.getElementById('arch-currency').value;
+  const t = cnyText(p, c);
+  el.textContent = t ? ('折算人民币 ' + t.replace(' ≈ ', ' ') + '  (汇率: ' + (_fxMeta.source || '默认') + ')') : '';
+}
+
 let _expireData = [];
 
 function _archOf(s) {
@@ -299,7 +335,7 @@ function renderExpireList() {
     return '<div class="expire-row ' + cls + '">' +
       '<span class="expire-name">' + String(x.name).replace(/</g,'&lt;') + '</span>' +
       '<span class="expire-date">' + String(x.expired||'').slice(0,10) + '</span>' +
-      '<span class="expire-price">' + (x.price||'-') + (x.currency||'') + (x.cycle?('/'+x.cycle+'天'):'') + '</span>' +
+      '<span class="expire-price">' + (x.price||'-') + (x.currency||'') + (x.cycle?('/'+x.cycle+'天'):'') + cnyText(x.price, x.currency) + '</span>' +
       '<span class="expire-days">' + dayTxt + '</span>' +
     '</div>';
   }).join('');
@@ -506,6 +542,7 @@ function openArchiveModal(id) {
   document.getElementById('arch-group').value = s.komari_group || '';
   document.getElementById('arch-price').value = s.price != null ? s.price : '';
   document.getElementById('arch-currency').value = s.currency || '¥';
+  updatePricePreview();
   // 账单周期: 30=月 / 365=年 / 其他=自定义
   const cyc = (s.billing_cycle != null && s.billing_cycle !== '') ? String(s.billing_cycle) : '';
   const cycSel = document.getElementById('arch-cycle');
@@ -721,10 +758,14 @@ function renderServers() {
     }
     if (s.cn_status) {
       const c = s.cn_status;
-      const tip = `国内探活 ${c.checked_at||''}｜ICMP ${c.ping_ms||'-'}ms${c.err?'｜'+c.err:''}`;
-      badges.push(c.tcp_ok
-        ? `<span class="badge badge-success badge-sm" title="${escapeHtml(tip)}">🇨🇳 ${c.tcp_ms||''}ms</span>`
-        : `<span class="badge badge-danger badge-sm" title="${escapeHtml(tip)}">🇨🇳 不可达</span>`);
+      const reach = (c.reachable === undefined || c.reachable === null) ? !!c.tcp_ok : !!c.reachable;
+      const method = c.method || (c.tcp_ok ? 'tcp' : (c.ping_ms ? 'icmp' : 'none'));
+      const tried = (c.ports_tried && c.ports_tried.length) ? c.ports_tried.join(',') : '-';
+      const tip = `国内探活${c.checked_at||''}｜判定${method}｜TCP${c.tcp_port ? ':' + c.tcp_port + ' ' : ''}${c.tcp_ms||'-'}ms｜ICMP${c.ping_ms||'-'}ms｜尝试端口${tried}${c.err ? '｜' + c.err : ''}`;
+      const txt = reach
+        ? (method === 'tcp' ? `TCP${c.tcp_ms||''}ms` : (method === 'icmp' ? `ICMP${c.ping_ms||''}ms` : '在线'))
+        : '无响应';
+      badges.push(`<span class="badge ${reach ? 'badge-success' : 'badge-danger'} badge-sm" title="${escapeHtml(tip)}">🇨🇳 ${txt}</span>`);
     }
 
     // 探针控制按钮
@@ -793,7 +834,7 @@ function renderServers() {
     };
     const archParts = [];
     let daysLeft = null;
-    if (av.price != null && av.price !== '') archParts.push(`${av.currency}${av.price}`);
+    if (av.price != null && av.price !== '') archParts.push(`${av.currency}${av.price}` + cnyText(av.price, av.currency));
     if (av.billing_cycle) archParts.push(`${av.billing_cycle}天`);
     if (av.expired_at) {
       const expStr = String(av.expired_at);
@@ -1607,6 +1648,7 @@ document.addEventListener('click', function(e) {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
+  loadFxRates();  // 拉取实时汇率, 用于价格人民币换算
   loadConfig();
   // Komari: 自动加载配置+探针状态，并每60秒静默刷新
   loadKomariConfig();
