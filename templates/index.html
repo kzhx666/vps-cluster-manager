@@ -10,6 +10,7 @@
   <meta name="description" content="多 VPS 集群一键批量部署 Sing-box 核心协议 (Reality/Hy2/TUIC/Argo)，支持 NAT 端口池定制、CF DNS-01 证书自动化与流媒体巡检控制台。">
   <link rel="stylesheet" href="/static/css/app-v2.css?v=20261204i">
   <link rel="stylesheet" href="/static/css/liquid-theme.css?v=20261205b">
+  <link rel="stylesheet" href="/static/css/aurora-theme.css?v=20261205g">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -836,11 +837,12 @@
         <div class="form-row">
           <div class="form-group col-5">
             <label for="arch-price">价格:</label>
-            <input type="number" id="arch-price" step="0.01" placeholder="如 12.99">
+            <input type="number" id="arch-price" step="0.01" placeholder="如 12.99" oninput="updatePricePreview()" onchange="updatePricePreview()">
+            <span id="arch-price-preview" style="display:block;margin-top:4px;font-size:12px;color:#10b981;min-height:16px;"></span>
           </div>
           <div class="form-group col-3">
             <label for="arch-currency">币种:</label>
-            <select id="arch-currency">
+            <select id="arch-currency" onchange="updatePricePreview()">
               <option value="¥">¥ CNY</option>
               <option value="$">$ USD</option>
               <option value="€">€ EUR</option>
@@ -1253,7 +1255,7 @@
     </div>
   </aside>
 
-  <script src="/static/js/app-v2.js?v=20261204i"></script>
+  <script src="/static/js/app-v2.js?v=20261204k"></script>
 
   <!-- 送中检测模态框 -->
   <div id="modal-sendzhong" class="modal-backdrop" style="display:none;">

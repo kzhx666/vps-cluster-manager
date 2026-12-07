@@ -1357,7 +1357,7 @@ def require_authentication():
         return render_template('login.html', is_configured=is_auth_configured(), login_path=get_login_path())
 
     # Authentication API endpoints & logout
-    if request.path in ['/api/login', '/api/init_auth', '/logout']:
+    if request.path in ['/api/login', '/api/init_auth', '/logout', '/api/fx']:
         return None
 
     # Authenticated user handling
@@ -1701,25 +1701,87 @@ def test_push_target():
 # ------------------------------------------------------------------------------
 CN_PROBE_SCRIPT = r"""
 import socket, subprocess, json, sys, time, re
+from concurrent.futures import ThreadPoolExecutor
+
 targets = json.load(open(sys.argv[1]))
 out = []
-for t in targets:
-    ip = t.get("host"); port = int(t.get("port") or 22)
-    res = {"host": ip, "port": port, "tcp_ok": False, "ms": None, "ping_ms": None, "err": ""}
-    s = socket.socket(); s.settimeout(5); st = time.time()
+
+
+def tcp_probe(ip, port, timeout=4.0):
+    s = socket.socket()
+    s.settimeout(timeout)
+    st = time.time()
     try:
-        s.connect((ip, port)); res["tcp_ok"] = True; res["ms"] = round((time.time()-st)*1000, 1)
+        s.connect((ip, port))
+        return True, round((time.time() - st) * 1000, 1), ""
     except Exception as e:
-        res["err"] = type(e).__name__
+        return False, None, type(e).__name__
     finally:
         s.close()
+
+
+def ping_probe(ip):
     try:
-        p = subprocess.run(["ping", "-c", "3", "-W", "2", ip], capture_output=True, text=True, timeout=14)
+        p = subprocess.run(["ping", "-c", "3", "-W", "2", ip],
+                           capture_output=True, text=True, timeout=16)
         m = re.search(r"= [\d.]+/([\d.]+)/", p.stdout)
-        if m: res["ping_ms"] = float(m.group(1))
+        if m:
+            return float(m.group(1))
     except Exception:
         pass
-    out.append(res)
+    return None
+
+
+def udp_probe(ip, port, timeout=1.5):
+    # 只做「主机是否活着」的弱判据：发 UDP 后若回 ICMP 端口不可达则主机在线
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((ip, port))
+        s.send(b"\x00" * 64)
+        try:
+            s.recv(2048)
+            return True
+        except ConnectionRefusedError:
+            return True
+        except Exception:
+            return False
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+
+def one(t):
+    ip = t.get("host")
+    ports = []
+    for p in [t.get("port"), t.get("ssh_port"), 22]:
+        try:
+            p = int(p)
+        except Exception:
+            continue
+        if p > 0 and p not in ports:
+            ports.append(p)
+    res = {"host": ip, "ports": ports, "tcp_ok": False, "tcp_port": None,
+           "tcp_ms": None, "ping_ms": None, "udp_alive": False, "err": ""}
+    for p in ports:
+        ok, ms, err = tcp_probe(ip, p)
+        if ok:
+            res["tcp_ok"] = True
+            res["tcp_port"] = p
+            res["tcp_ms"] = ms
+            break
+        if not res["err"]:
+            res["err"] = err
+    res["ping_ms"] = ping_probe(ip)
+    if not res["tcp_ok"] and not res["ping_ms"] and ports:
+        res["udp_alive"] = udp_probe(ip, ports[0])
+    return res
+
+
+with ThreadPoolExecutor(max_workers=8) as ex:
+    out = list(ex.map(one, targets))
+
 print("CNPROBE_JSON:" + json.dumps(out))
 """
 
@@ -1750,17 +1812,41 @@ def cn_probe_run(targets):
     finally:
         runner.close()
 
-def cn_probe_one(server):
-    host = server.get("host"); port = server.get("port", 22)
-    r = cn_probe_run([{"host": host, "port": port}])[0]
+def _cn_record(r):
+    """把远端原始探测结果整理成面板记录：TCP 通 / ICMP 通 / UDP 有回应，任一成立即视为可达"""
+    ping_ms = r.get("ping_ms")
+    tcp_ok = bool(r.get("tcp_ok"))
+    udp_alive = bool(r.get("udp_alive"))
+    reachable = bool(tcp_ok or ping_ms is not None or udp_alive)
+    if tcp_ok:
+        method = "tcp"
+    elif ping_ms is not None:
+        method = "icmp"
+    elif udp_alive:
+        method = "udp"
+    else:
+        method = "none"
     return {
-        "tcp_ok": bool(r.get("tcp_ok")),
-        "tcp_ms": r.get("ms"),
-        "ping_ms": r.get("ping_ms"),
+        "reachable": reachable,
+        "method": method,
+        "tcp_ok": tcp_ok,
+        "tcp_ms": r.get("tcp_ms"),
+        "tcp_port": r.get("tcp_port"),
+        "ping_ms": ping_ms,
+        "udp_alive": udp_alive,
+        "ports_tried": r.get("ports") or [],
         "err": r.get("err", ""),
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
+
+def cn_probe_one(server):
+    r = cn_probe_run([{
+        "host": server.get("host"),
+        "port": server.get("port"),
+        "ssh_port": server.get("ssh_port"),
+    }])[0]
+    return _cn_record(r)
 
 
 # ------------------------------------------------------------------------------
@@ -2261,12 +2347,12 @@ def cn_check(server_id):
                         x["cn_status"] = r
                         break
                 save_config_unlocked(cur)
-            if r["tcp_ok"]:
-                append_task_log(task_id, f"[OK] 国内可达：TCP {r['tcp_ms']}ms / ICMP {r['ping_ms'] or '-'}ms", step="完成", progress=100)
+            if r.get("reachable"):
+                append_task_log(task_id, f"[OK] 国内可达（{r.get('method')}）TCP{ r.get('tcp_ms') or '-'}ms / ICMP{ r.get('ping_ms') or '-'}ms", step="完成", progress=100)
                 finish_task(task_id, success=True)
             else:
-                append_task_log(task_id, f"[ERR] 国内不可达（{r['err']}）—— 该 IP 大概率已被墙", step="完成", progress=100)
-                finish_task(task_id, success=False, error=r["err"])
+                append_task_log(task_id, f"[ERR] 无响应：TCP{ r.get('ports_tried')} 与 ICMP 全部失败（{r.get('err')}）", step="完成", progress=100)
+                finish_task(task_id, success=False, error=r.get("err") or "unreachable")
         except Exception as e:
             append_task_log(task_id, f"[ERR] 探测失败: {e}", step="异常", progress=100)
             finish_task(task_id, success=False, error=str(e))
@@ -2290,27 +2376,39 @@ def cn_check_all():
 
     def worker():
         ok = bad = fail = 0
-        for i, srv in enumerate(servers):
-            name = srv.get("name") or srv.get("host")
+        total = len(servers)
+        CHUNK = 8
+        for ci in range(0, total, CHUNK):
+            chunk = servers[ci:ci + CHUNK]
+            payload = [{"host": s.get("host"), "port": s.get("port"), "ssh_port": s.get("ssh_port")} for s in chunk]
             try:
-                r = cn_probe_one(srv)
-                with config_lock:
-                    cur = load_config()
-                    for x in cur.get("servers", []):
-                        if str(x.get("id")) == str(srv.get("id")):
-                            x["cn_status"] = r
-                            break
-                    save_config_unlocked(cur)
-                if r["tcp_ok"]:
-                    ok += 1
-                    append_task_log(task_id, f"[OK] {name} 可达 {r['tcp_ms']}ms", progress=int((i+1)/len(servers)*100))
-                else:
-                    bad += 1
-                    append_task_log(task_id, f"[WARN] {name} 国内不可达 ({r['err']})", progress=int((i+1)/len(servers)*100))
+                raws = cn_probe_run(payload)
             except Exception as e:
-                fail += 1
-                append_task_log(task_id, f"[ERR] {name} 探测异常: {e}", progress=int((i+1)/len(servers)*100))
-        append_task_log(task_id, f"完成：可达 {ok} 台 / 不可达 {bad} 台 / 异常 {fail} 台", step="完成", progress=100)
+                fail += len(chunk)
+                append_task_log(task_id, f"[ERR] 批次{ ci // CHUNK + 1} 探测异常:{ e}", progress=int(min(ci + CHUNK, total) / total * 100))
+                continue
+            for srv, raw in zip(chunk, raws):
+                name = srv.get("name") or srv.get("host")
+                try:
+                    r = _cn_record(raw)
+                    with config_lock:
+                        cur = load_config()
+                        for x in cur.get("servers", []):
+                            if str(x.get("id")) == str(srv.get("id")):
+                                x["cn_status"] = r
+                                break
+                        save_config_unlocked(cur)
+                    if r.get("reachable"):
+                        ok += 1
+                        ms = r.get("tcp_ms") or r.get("ping_ms")
+                        append_task_log(task_id, f"[OK]{ name} 可达（{r.get('method')}{ ms}ms）", progress=int(min(ci + CHUNK, total) / total * 100))
+                    else:
+                        bad += 1
+                        append_task_log(task_id, f"[WARN]{ name} 无响应（TCP{ r.get('ports_tried')} + ICMP 均失败）", progress=int(min(ci + CHUNK, total) / total * 100))
+                except Exception as e:
+                    fail += 1
+                    append_task_log(task_id, f"[ERR]{ name} 写入异常:{ e}", progress=int(min(ci + CHUNK, total) / total * 100))
+        append_task_log(task_id, f"完成：可达{ ok} 台 / 无响应{ bad} 台 / 异常{ fail} 台", step="完成", progress=100)
         finish_task(task_id, success=True)
 
     threading.Thread(target=worker, daemon=True).start()
@@ -4247,6 +4345,37 @@ def api_komari_remove(server_id):
                 s2.pop(fld, None)
         save_config_unlocked(cfg)
     return jsonify({"success": True, "message": "已从探针移除，正在后台卸载 Agent"})
+
+# ------------------------------------------------------------------------------
+# 实时汇率 (USD/EUR -> CNY), 6小时缓存, 失败回退默认值
+# ------------------------------------------------------------------------------
+_FX_CACHE = {"time": 0, "rates": {"USD": 7.2, "EUR": 7.8}, "source": "fallback"}
+
+@app.route('/api/fx', methods=['GET'])
+def api_fx():
+    import time as _t
+    now = _t.time()
+    if now - _FX_CACHE["time"] < 21600:  # 6h cache
+        return jsonify({"success": True, "rates": _FX_CACHE["rates"], "source": _FX_CACHE["source"], "cached": True})
+    # 优先: exchangerate-api 开放端点 (无需key)
+    for url in (
+        "https://open.er-api.com/v6/latest/USD",
+        "https://api.frankfurter.app/latest?from=USD&to=CNY,EUR",
+    ):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+            rates = d.get("rates") or {}
+            cny = rates.get("CNY")
+            if cny:
+                _FX_CACHE["rates"] = {"USD": float(cny), "EUR": float(cny) / float(rates["EUR"]) if rates.get("EUR") else 7.8}
+                _FX_CACHE["time"] = now
+                _FX_CACHE["source"] = url.split("/")[2]
+                return jsonify({"success": True, "rates": _FX_CACHE["rates"], "source": _FX_CACHE["source"], "cached": False})
+        except Exception:
+            continue
+    return jsonify({"success": True, "rates": _FX_CACHE["rates"], "source": "fallback", "cached": False})
 
 # ------------------------------------------------------------------------------
 # Entrypoint
