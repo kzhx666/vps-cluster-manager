@@ -56,18 +56,21 @@ setup_codebase() {
   local ETC_ROLL_DIR="/etc/vps-cluster-manager/backups"
   local BACKUP_CONFIG="/var/backups/vps-cluster-manager-config.json"
   mkdir -p "$ETC_ROLL_DIR"
+  chmod 700 "$ETC_DIR" "$ETC_ROLL_DIR" 2>/dev/null || true
   mkdir -p /var/backups
 
-  # 无论执行何种操作，优先备份现有数据至永久系统目录 /etc/vps-cluster-manager/ (与 git 目录完全隔离，永不被覆盖或删除)
+  # 无论执行何种操作，优先备份现有数据至永久系统目录 /etc/vps-cluster-manager/ (严格限制 600 权限，绝不写入全局可读 /tmp)
   for cand in "$INSTALL_DIR/data/config.json" "/root/vps-cluster-manager/data/config.json"; do
     if [[ -f "$cand" ]] && grep -q '"host"' "$cand" 2>/dev/null; then
+      ts_bak="$(date +%Y%m%d_%H%M%S)"
       cp -f "$cand" "$ETC_DIR/config.json" 2>/dev/null || true
-      cp -f "$cand" "$ETC_ROLL_DIR/config_$(date +%Y%m%d_%H%M%S).json" 2>/dev/null || true
+      cp -f "$cand" "$ETC_ROLL_DIR/config_${ts_bak}.json" 2>/dev/null || true
       cp -f "$cand" "$BACKUP_CONFIG" 2>/dev/null || true
-      cp -f "$cand" "/tmp/vps_cm_config_backup.json" 2>/dev/null || true
+      chmod 600 "$ETC_DIR/config.json" "$ETC_ROLL_DIR/config_${ts_bak}.json" "$BACKUP_CONFIG" 2>/dev/null || true
       break
     fi
   done
+  rm -f /tmp/vps_cm_config_backup.json 2>/dev/null || true
 
   if [[ -d "$INSTALL_DIR/.git" ]]; then
     info "检测到已有代码库，正在更新最新代码 (保留已有配置)..."
@@ -76,17 +79,22 @@ setup_codebase() {
     git reset --hard origin/main >/dev/null 2>&1 || true
   else
     info "正在拉取项目代码至 ${INSTALL_DIR} ..."
+    local tmp_data_bak=""
     if [[ -d "$INSTALL_DIR/data" ]]; then
-      mv "$INSTALL_DIR/data" "/tmp/vps_cm_data_bak" 2>/dev/null || true
+      tmp_data_bak="$(mktemp -d /var/backups/vps_cm_data_XXXXXX 2>/dev/null || echo "/var/backups/vps_cm_data_$$")"
+      mkdir -p "$tmp_data_bak" && chmod 700 "$tmp_data_bak" 2>/dev/null || true
+      mv "$INSTALL_DIR/data" "$tmp_data_bak/data" 2>/dev/null || true
     fi
     rm -rf "$INSTALL_DIR" 2>/dev/null || true
     git clone "$REPO_URL" "$INSTALL_DIR"
-    if [[ -d "/tmp/vps_cm_data_bak" ]]; then
-      mv "/tmp/vps_cm_data_bak" "$INSTALL_DIR/data" 2>/dev/null || true
+    if [[ -n "$tmp_data_bak" && -d "$tmp_data_bak/data" ]]; then
+      mv "$tmp_data_bak/data" "$INSTALL_DIR/data" 2>/dev/null || true
+      rm -rf "$tmp_data_bak" 2>/dev/null || true
     fi
   fi
   cd "$INSTALL_DIR"
   mkdir -p "$INSTALL_DIR/data"
+  chmod 700 "$INSTALL_DIR/data" 2>/dev/null || true
 
   # 如果目标 config.json 无有效节点记录，自动从多层备份链中寻找含有节点的配置进行恢复
   if (! grep -q '"host"' "$INSTALL_DIR/data/config.json" 2>/dev/null); then
@@ -111,12 +119,10 @@ setup_codebase() {
       elif [[ -f "/root/vps-cluster-manager/data/config.json" ]] && grep -q '"host"' "/root/vps-cluster-manager/data/config.json" 2>/dev/null; then
         cp -f "/root/vps-cluster-manager/data/config.json" "$INSTALL_DIR/data/config.json" 2>/dev/null || true
         ok "已从 /root/vps-cluster-manager 自动恢复原有的服务器配置数据！"
-      elif [[ -f "/tmp/vps_cm_config_backup.json" ]] && grep -q '"host"' "/tmp/vps_cm_config_backup.json" 2>/dev/null; then
-        cp -f "/tmp/vps_cm_config_backup.json" "$INSTALL_DIR/data/config.json" 2>/dev/null || true
-        ok "已从 /tmp 备份自动恢复原有的服务器配置数据！"
       fi
     fi
   fi
+  chmod 600 "$INSTALL_DIR/data/config.json" 2>/dev/null || true
 
   ok "代码已就绪: ${INSTALL_DIR}"
 }
@@ -212,13 +218,16 @@ case "${1:-}" in
   update)
     echo "正在升级 VPS Cluster Manager 至最新版本..."
     mkdir -p /etc/vps-cluster-manager/backups
+    chmod 700 /etc/vps-cluster-manager /etc/vps-cluster-manager/backups 2>/dev/null || true
     mkdir -p /var/backups
-    # 优先在升级前备份至系统专用永久目录
+    rm -f /tmp/vps_cm_config_backup.json 2>/dev/null || true
+    # 优先在升级前备份至系统专用永久目录 (严格 600 权限)
     if [[ -f "$INSTALL_DIR/data/config.json" ]] && grep -q '"host"' "$INSTALL_DIR/data/config.json" 2>/dev/null; then
+      ts_upd="$(date +%Y%m%d_%H%M%S)"
       cp -f "$INSTALL_DIR/data/config.json" "/etc/vps-cluster-manager/config.json" 2>/dev/null || true
-      cp -f "$INSTALL_DIR/data/config.json" "/etc/vps-cluster-manager/backups/config_$(date +%Y%m%d_%H%M%S).json" 2>/dev/null || true
+      cp -f "$INSTALL_DIR/data/config.json" "/etc/vps-cluster-manager/backups/config_${ts_upd}.json" 2>/dev/null || true
       cp -f "$INSTALL_DIR/data/config.json" "/var/backups/vps-cluster-manager-config.json" 2>/dev/null || true
-      cp -f "$INSTALL_DIR/data/config.json" "/tmp/vps_cm_config_backup.json" 2>/dev/null || true
+      chmod 600 "/etc/vps-cluster-manager/config.json" "/etc/vps-cluster-manager/backups/config_${ts_upd}.json" "/var/backups/vps-cluster-manager-config.json" 2>/dev/null || true
     fi
     cd "$INSTALL_DIR"
     git fetch --all
@@ -226,7 +235,8 @@ case "${1:-}" in
     # 升级后若当前无节点记录，自动从永久专用备份目录及多层备份链中寻找含有节点的配置进行恢复
     if (! grep -q '"host"' "$INSTALL_DIR/data/config.json" 2>/dev/null); then
       mkdir -p "$INSTALL_DIR/data"
-      local restored=false
+      chmod 700 "$INSTALL_DIR/data" 2>/dev/null || true
+      restored=false
       if [[ -f "/etc/vps-cluster-manager/config.json" ]] && grep -q '"host"' "/etc/vps-cluster-manager/config.json" 2>/dev/null; then
         cp -f "/etc/vps-cluster-manager/config.json" "$INSTALL_DIR/data/config.json" 2>/dev/null || true
         echo "已从永久专用备份目录 /etc/vps-cluster-manager 自动恢复服务器节点配置！"
@@ -247,12 +257,10 @@ case "${1:-}" in
         elif [[ -f "/root/vps-cluster-manager/data/config.json" ]] && grep -q '"host"' "/root/vps-cluster-manager/data/config.json" 2>/dev/null; then
           cp -f "/root/vps-cluster-manager/data/config.json" "$INSTALL_DIR/data/config.json" 2>/dev/null || true
           echo "已从 /root 历史目录自动恢复服务器节点配置！"
-        elif [[ -f "/tmp/vps_cm_config_backup.json" ]] && grep -q '"host"' "/tmp/vps_cm_config_backup.json" 2>/dev/null; then
-          cp -f "/tmp/vps_cm_config_backup.json" "$INSTALL_DIR/data/config.json" 2>/dev/null || true
-          echo "已从 /tmp 备份自动恢复服务器节点配置！"
         fi
       fi
     fi
+    chmod 600 "$INSTALL_DIR/data/config.json" 2>/dev/null || true
     if [[ -f "$INSTALL_DIR/venv/bin/pip" ]]; then
       "$INSTALL_DIR/venv/bin/pip" install --no-cache-dir -r requirements.txt >/dev/null 2>&1 || true
     fi
@@ -270,9 +278,11 @@ case "${1:-}" in
     rm -f "/etc/systemd/system/${APP_NAME}.service"
     systemctl daemon-reload 2>/dev/null || true
     rm -rf "$INSTALL_DIR"
+    rm -rf "/etc/vps-cluster-manager"
+    rm -f "/var/backups/vps-cluster-manager-config.json" "/tmp/vps_cm_config_backup.json"
     rm -f "/usr/local/bin/${APP_NAME}"
     rm -f "/usr/bin/${APP_NAME}"
-    echo "项目已从 /opt 彻底卸载清理完毕！"
+    echo "项目及所有持久化凭据备份已彻底卸载清理完毕！"
     ;;
   *)
     echo "=========================================================="
@@ -320,7 +330,9 @@ if [[ "${1:-}" == "uninstall" || "${1:-}" == "--uninstall" ]]; then
   rm -f "$SERVICE_FILE"
   systemctl daemon-reload 2>/dev/null || true
   rm -rf "$INSTALL_DIR"
-  rm -f "$SHORTCUT_BIN"
+  rm -rf "/etc/vps-cluster-manager"
+  rm -f "/var/backups/vps-cluster-manager-config.json" "/tmp/vps_cm_config_backup.json"
+  rm -f "$SHORTCUT_BIN" "/usr/bin/${APP_NAME}"
   ok "卸载清理完毕！"
   exit 0
 fi

@@ -98,7 +98,7 @@
         <button id="btn-theme-toggle" class="btn btn-icon hbtn-icon" onclick="toggleTheme()" title="切换亮色/暗色主题">
           <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
         </button>
-        <a href="/logout" class="btn btn-icon hbtn-icon btn-logout" title="退出管理登录">
+        <a href="/logout" class="btn btn-icon hbtn-icon btn-logout" onclick="if(window.clearClientBackupsOnLogout)clearClientBackupsOnLogout();" title="退出管理登录">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
         </a>
       </div>
@@ -396,7 +396,7 @@
           <div class="form-row">
             <div class="form-group col-7">
               <label for="cfg-komari-url">探针地址:</label>
-              <input type="text" id="cfg-komari-url" placeholder="https://nz.041639.xyz/">
+              <input type="text" id="cfg-komari-url" placeholder="https://komari.example.com/">
             </div>
             <div class="form-group col-5">
               <label for="cfg-komari-key">API Key:</label>
@@ -587,13 +587,13 @@
           <div class="form-group">
             <label class="checkbox-label">
               <input type="checkbox" id="cfg-cn-probe-enabled">
-              <span>启用国内探针 (通过一台国内 SSH 机器批量探测所有海外 VPS 的 TCP/ICMP 连通性)</span>
+              <span>启用国内探针正向探测 (从国内 SSH 探针机探测海外 VPS 代理端口/SSH/ICMP；未启用时自动从海外 VPS 反向探测国内三网)</span>
             </label>
           </div>
           <div class="form-row">
             <div class="form-group col-5">
-              <label for="cfg-cn-probe-host">国内探针 IP / 域名:</label>
-              <input type="text" id="cfg-cn-probe-host" placeholder="例如: 100.x.x.x 或国内云主机 IP">
+              <label for="cfg-cn-probe-host">国内探针 IP / 域名 (本面板在国内可填 127.0.0.1):</label>
+              <input type="text" id="cfg-cn-probe-host" placeholder="例如: 100.x.x.x 或 127.0.0.1">
             </div>
             <div class="form-group col-2">
               <label for="cfg-cn-probe-port">SSH 端口:</label>
@@ -605,7 +605,16 @@
             </div>
             <div class="form-group col-3">
               <label for="cfg-cn-probe-password">SSH 密码:</label>
-              <input type="password" id="cfg-cn-probe-password" placeholder="留空走本机密钥">
+              <input type="password" id="cfg-cn-probe-password" placeholder="留空走私钥或本机密钥">
+            </div>
+          </div>
+          <div class="form-row align-center">
+            <div class="form-group col-9">
+              <label for="cfg-cn-probe-private-key">国内探针 SSH 私钥 (可选，PEM 格式):</label>
+              <textarea id="cfg-cn-probe-private-key" rows="2" placeholder="可选：粘贴国内探针机的 SSH 私钥；密码与私钥均留空时尝试本机 ~/.ssh 密钥"></textarea>
+            </div>
+            <div class="form-group col-3 text-right" style="align-self:flex-end;">
+              <button type="button" class="btn btn-sm btn-secondary" onclick="testCnProbeTarget()">⚡ 测试探针连通性</button>
             </div>
           </div>
         </div>
@@ -1395,8 +1404,6 @@
   </div>
 
   <script src="/static/js/app-v2.js?v={{ js_version }}"></script>
-
-  <script src="/static/js/app-v2.js?v=20261204k"></script>
 
   <!-- 送中检测模态框 -->
   <div id="modal-sendzhong" class="modal-backdrop" style="display:none;">

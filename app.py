@@ -1,8 +1,10 @@
 import os
 import sys
 import json
+import shlex
 import urllib.request
 import urllib.error
+import urllib.parse
 import uuid
 import time
 import re
@@ -16,6 +18,31 @@ from datetime import datetime
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
 CONFIG_FILE = os.path.join(DATA_DIR, 'config.json')
+
+try:
+    os.umask(0o077)
+except Exception:
+    pass
+
+
+def _chmod_600(path):
+    try:
+        if os.name != 'nt' and os.path.exists(path):
+            os.chmod(path, 0o600)
+    except Exception:
+        pass
+
+
+def _write_json_600(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_p = path + '.tmp'
+    fd = os.open(tmp_p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(obj, f, indent=2, ensure_ascii=False)
+    _chmod_600(tmp_p)
+    os.replace(tmp_p, path)
+    _chmod_600(path)
+
 
 if len(sys.argv) > 1 and sys.argv[1] in ('passwd', 'password'):
     print("==========================================================")
@@ -38,15 +65,14 @@ if len(sys.argv) > 1 and sys.argv[1] in ('passwd', 'password'):
     print(f"当前管理员密码:   {cur_pwd}")
     print("----------------------------------------------------------")
     try:
+        changed = False
         new_p = input("请输入新的管理员密码 (直接回车保持不变): ").strip()
         if new_p:
             if len(new_p) < 5:
                 print("错误: 为保障安全，密码长度不能少于 5 位！")
                 sys.exit(1)
             g["admin_password"] = new_p
-            os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
-            with open(cfg_path, 'w', encoding='utf-8') as f:
-                json.dump(cfg, f, indent=2, ensure_ascii=False)
+            changed = True
             print(f"[ OK ] 管理员密码已成功重设为: {new_p}")
 
         new_path = input("请输入新的自定义管理入口路径 (如: my_secret_admin，直接回车保持不变): ").strip().lstrip('/')
@@ -54,10 +80,16 @@ if len(sys.argv) > 1 and sys.argv[1] in ('passwd', 'password'):
             clean_path = re.sub(r'[^a-zA-Z0-9_\-]', '', new_path)
             if clean_path:
                 g["login_path"] = clean_path
-                os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
-                with open(cfg_path, 'w', encoding='utf-8') as f:
-                    json.dump(cfg, f, indent=2, ensure_ascii=False)
+                changed = True
                 print(f"[ OK ] 管理入口路径已成功设置为: /{clean_path}")
+
+        if changed:
+            for sync_p in {cfg_path, CONFIG_FILE, "/etc/vps-cluster-manager/config.json", "/var/backups/vps-cluster-manager-config.json"}:
+                if sync_p == cfg_path or os.path.exists(os.path.dirname(sync_p)):
+                    try:
+                        _write_json_600(sync_p, cfg)
+                    except Exception:
+                        pass
     except (KeyboardInterrupt, EOFError):
         print("\n操作已取消")
     sys.exit(0)
@@ -132,16 +164,13 @@ def find_all_backup_configs():
     """Scans all possible disk locations and returns list of candidate file paths."""
     candidates = []
     
-    # 1. Known primary and historical paths (including dedicated /etc/ paths)
+    # 1. Known primary and historical paths (including dedicated /etc/ paths; never scan world-writable /tmp)
     static_paths = [
         os.path.join(ETC_BACKUP_DIR, "config.json"),
         os.path.join(ETC_BACKUP_DIR, "config.json.bak"),
         os.path.join(DATA_DIR, "config.json.bak"),
         os.path.join(DATA_DIR, "config.json.tmp"),
         "/var/backups/vps-cluster-manager-config.json",
-        "/tmp/vps_cm_config_backup.json",
-        "/tmp/vps_cm_data_bak/config.json",
-        "/tmp/vps_cm_data_bak/data/config.json",
         "/root/vps-cluster-manager/data/config.json",
         "/root/vps-cluster-manager/data/config.json.bak",
         "/root/vps-cluster-manager/data/config.json.tmp",
@@ -180,19 +209,8 @@ def find_all_backup_configs():
     if os.path.isdir('/var/backups'):
         try:
             for f in os.listdir('/var/backups'):
-                if ('vps' in f.lower() or 'cluster' in f.lower() or 'config' in f.lower()) and f.endswith('.json'):
+                if ('vps' in f.lower() or 'cluster' in f.lower()) and f.endswith('.json'):
                     fp = os.path.join('/var/backups', f)
-                    if os.path.isfile(fp) and fp not in candidates:
-                        candidates.append(fp)
-        except Exception:
-            pass
-
-    # 5. Check /tmp/
-    if os.path.isdir('/tmp'):
-        try:
-            for f in os.listdir('/tmp'):
-                if ('vps' in f.lower() or 'config' in f.lower()) and f.endswith('.json'):
-                    fp = os.path.join('/tmp', f)
                     if os.path.isfile(fp) and fp not in candidates:
                         candidates.append(fp)
         except Exception:
@@ -299,11 +317,7 @@ def load_config():
 def save_config_unlocked(data):
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
-        temp_file = CONFIG_FILE + '.tmp'
-        with open(temp_file, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        # Atomic file replacement without deletion window
-        os.replace(temp_file, CONFIG_FILE)
+        _write_json_600(CONFIG_FILE, data)
 
         # Multi-layer rolling backups (Never wipe non-empty backups with empty ones)
         curr_servers = data.get("servers", [])
@@ -311,8 +325,7 @@ def save_config_unlocked(data):
             # 1. Update directory backup
             try:
                 bak_file = os.path.join(DATA_DIR, 'config.json.bak')
-                with open(bak_file, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
+                _write_json_600(bak_file, data)
             except Exception:
                 pass
 
@@ -320,8 +333,7 @@ def save_config_unlocked(data):
             try:
                 os.makedirs('/var/backups', exist_ok=True)
                 sys_bak = '/var/backups/vps-cluster-manager-config.json'
-                with open(sys_bak, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
+                _write_json_600(sys_bak, data)
             except Exception:
                 pass
 
@@ -330,8 +342,7 @@ def save_config_unlocked(data):
                 roll_dir = os.path.join(DATA_DIR, 'backups')
                 os.makedirs(roll_dir, exist_ok=True)
                 ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-                with open(os.path.join(roll_dir, f"config_{ts}.json"), 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
+                _write_json_600(os.path.join(roll_dir, f"config_{ts}.json"), data)
                 # Keep up to 30 rolling backups
                 all_baks = sorted([os.path.join(roll_dir, f) for f in os.listdir(roll_dir) if f.endswith('.json')])
                 while len(all_baks) > 30:
@@ -347,11 +358,9 @@ def save_config_unlocked(data):
             try:
                 os.makedirs(ETC_ROLL_DIR, exist_ok=True)
                 etc_cfg = os.path.join(ETC_BACKUP_DIR, "config.json")
-                with open(etc_cfg, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
+                _write_json_600(etc_cfg, data)
                 etc_roll_file = os.path.join(ETC_ROLL_DIR, f"config_{ts}.json")
-                with open(etc_roll_file, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
+                _write_json_600(etc_roll_file, data)
                 # Keep up to 30 rolling backups in /etc/vps-cluster-manager/backups
                 etc_baks = sorted([os.path.join(ETC_ROLL_DIR, f) for f in os.listdir(ETC_ROLL_DIR) if f.endswith('.json')])
                 while len(etc_baks) > 30:
@@ -368,6 +377,25 @@ def save_config_unlocked(data):
 def save_config(data):
     with config_lock:
         save_config_unlocked(data)
+
+
+def _harden_permissions():
+    """目录收紧到 0700，历史备份文件修正为 0600。"""
+    for d in (DATA_DIR, ETC_BACKUP_DIR, ETC_ROLL_DIR):
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            if os.name != 'nt':
+                os.chmod(d, 0o700)
+        except Exception:
+            pass
+    try:
+        for p in find_all_backup_configs():
+            _chmod_600(p)
+    except Exception:
+        pass
+
+
+_harden_permissions()
 
 # ------------------------------------------------------------------------------
 # SSH Runner Helper
@@ -409,19 +437,24 @@ class SSHRunner:
                     kwargs['pkey'] = pkey
                 else:
                     raise Exception("无法解析提供的私钥，请确认私钥格式(RSA/Ed25519/ECDSA)")
-            else:
+            elif self.password:
                 kwargs['password'] = self.password
+                kwargs['look_for_keys'] = False
+                kwargs['allow_agent'] = False
+            else:
+                kwargs['look_for_keys'] = True
+                kwargs['allow_agent'] = True
 
             client.connect(**kwargs)
             self.client = client
             return True
         else:
-            # Test TCP connection first
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(self.timeout)
-            result = sock.connect_ex((self.host, self.port))
-            sock.close()
-            if result != 0:
+            # Test TCP connection first (IPv4/IPv6 dual-stack compatible)
+            clean_h = (self.host or '').strip().strip('[]')
+            try:
+                sock = socket.create_connection((clean_h, self.port), timeout=self.timeout)
+                sock.close()
+            except Exception:
                 raise Exception(f"无法连接目标服务器端口 {self.host}:{self.port}")
             return True
 
@@ -1111,6 +1144,22 @@ def relay_push_server_nodes(server, global_cfg, runner=None, log_cb=None):
     return True, f"面板中转推送成功 (主节点 {len(main_nodes)} + Argo {len(argo_nodes)})", ndata
 
 
+def _pick_newer_status(disk_st, mem_st):
+    """Compare checked_at timestamps and return whichever status dict is newer."""
+    if not mem_st:
+        return disk_st
+    if not disk_st:
+        return mem_st
+    d_ts = str(disk_st.get("checked_at") or "")
+    m_ts = str(mem_st.get("checked_at") or "")
+    if not d_ts and isinstance(disk_st, dict):
+        # isp_status stores checked_at per ISP sub-dict
+        d_ts = max((str(v.get("checked_at") or "") for v in disk_st.values() if isinstance(v, dict)), default="")
+    if not m_ts and isinstance(mem_st, dict):
+        m_ts = max((str(v.get("checked_at") or "") for v in mem_st.values() if isinstance(v, dict)), default="")
+    return mem_st if m_ts >= d_ts else disk_st
+
+
 def sync_health_to_sub_panel(cfg=None, timeout=8):
     """Push lightweight VPS health/CN-reachability/expiry summary to cf-node-manager-plus."""
     if not REQUESTS_AVAILABLE:
@@ -1124,12 +1173,23 @@ def sync_health_to_sub_panel(cfg=None, timeout=8):
         return False, "未配置订阅面板地址"
 
     items = []
+    with AUTO_STATUS_LOCK:
+        auto_snap = {k: dict(v) for k, v in AUTO_STATUS.items()}
     for s in cfg.get("servers", []):
-        cn = s.get("cn_status") or {}
-        sz = s.get("sz_status") or {}
+        sid = str(s.get("id") or "")
+        st_mem = auto_snap.get(sid) or {}
+        cn = _pick_newer_status(s.get("cn_status"), st_mem.get("cn_status")) or {}
+        sz = _pick_newer_status(s.get("sz_status"), st_mem.get("sz_status")) or {}
         lcr = s.get("last_check_result") or {}
+        if cn:
+            reach = cn.get("reachable") if "reachable" in cn else cn.get("tcp_ok")
+            cn_ok = bool(reach) and not bool(cn.get("proxy_port_blocked"))
+            cn_ms = cn.get("tcp_ms") if cn.get("tcp_ms") is not None else cn.get("ping_ms")
+        else:
+            cn_ok = None
+            cn_ms = None
         items.append({
-            "vps_id": str(s.get("id") or ""),
+            "vps_id": sid,
             "name": s.get("name") or s.get("host") or "",
             "host": s.get("host") or "",
             "tag_main": s.get("tag_main") or "",
@@ -1140,8 +1200,8 @@ def sync_health_to_sub_panel(cfg=None, timeout=8):
             "xray_argo_running": lcr.get("xray_argo_running"),
             "argo_transport": lcr.get("argo_transport") or s.get("argo_transport") or "",
             "latency_ms": s.get("latency_ms"),
-            "cn_ok": cn.get("tcp_ok") if cn else None,
-            "cn_ms": cn.get("tcp_ms") if cn else None,
+            "cn_ok": cn_ok,
+            "cn_ms": cn_ms,
             "sz_verdict": sz.get("verdict") if sz else "",
             "expired_at": (s.get("expired_at") or "")[:10],
             "komari_uuid": s.get("komari_uuid") or "",
@@ -1238,35 +1298,35 @@ def deploy_server_worker(task_id, server_id):
         argo_token = clean_argo_token(server.get("argo_token", ""))
         argo_is_on = bool(argo_enabled) and str(argo_enabled).lower() not in ('false', '0', '')
 
+        def _exp(k, v):
+            return f"export {k}={shlex.quote(str(v))}"
+
         push_meta = build_server_push_meta(server)
         env_exports = [
             "export AUTO_INSTALL=1",
-            f"export AUTO_PUSH={auto_push}",
-            f"export PUSH_URL=\"{push_url}\"",
-            f"export PUSH_TOKEN=\"{push_token}\"",
-            f"export PUSH_TAG_MAIN=\"{tag_main}\"",
-            f"export PUSH_TAG_ARGO=\"{tag_argo}\"",
-            f"export PUSH_PROBE_ID=\"{push_meta['probe_id']}\"",
-            f"export PUSH_QUOTA_GB=\"{push_meta['quota_gb']}\"",
-            f"export PUSH_EXPIRE=\"{push_meta['expire']}\"",
-            f"export PUSH_VPS_ID=\"{push_meta['vps_id']}\"",
-            f"export PUSH_VPS_HOST=\"{push_meta['vps_host']}\""
+            _exp("AUTO_PUSH", auto_push),
+            _exp("PUSH_URL", push_url),
+            _exp("PUSH_TOKEN", push_token),
+            _exp("PUSH_TAG_MAIN", tag_main),
+            _exp("PUSH_TAG_ARGO", tag_argo),
+            _exp("PUSH_PROBE_ID", push_meta['probe_id']),
+            _exp("PUSH_QUOTA_GB", push_meta['quota_gb']),
+            _exp("PUSH_EXPIRE", push_meta['expire']),
+            _exp("PUSH_VPS_ID", push_meta['vps_id']),
+            _exp("PUSH_VPS_HOST", push_meta['vps_host'])
         ]
 
         # Port mapping
         if port_info["mode"] == "nat":
-            env_exports.append(f"export PORT_REALITY={port_info['p_reality']}")
-            env_exports.append(f"export PORT_HY2={port_info['p_hy2']}")
-            env_exports.append(f"export PORT_TUIC={port_info['p_tuic']}")
-            env_exports.append(f"export PORT_ANYTLS={port_info['p_anytls']}")
-            env_exports.append(f"export PORT_SNELL={port_info['p_snell']}")
-            if port_info["hop_range"]:
-                env_exports.append(f"export SB_HOP_RANGE=\"{port_info['hop_range']}\"")
-            else:
-                env_exports.append("export SB_HOP_RANGE=\"\"")
+            env_exports.append(_exp("PORT_REALITY", port_info['p_reality']))
+            env_exports.append(_exp("PORT_HY2", port_info['p_hy2']))
+            env_exports.append(_exp("PORT_TUIC", port_info['p_tuic']))
+            env_exports.append(_exp("PORT_ANYTLS", port_info['p_anytls']))
+            env_exports.append(_exp("PORT_SNELL", port_info['p_snell']))
+            env_exports.append(_exp("SB_HOP_RANGE", port_info["hop_range"] or ""))
         else:
             if port_info.get("hop_range"):
-                env_exports.append(f"export SB_HOP_RANGE=\"{port_info['hop_range']}\"")
+                env_exports.append(_exp("SB_HOP_RANGE", port_info['hop_range']))
 
         # Protocols (Reality / Hy2 / TUIC / AnyTLS / Snell v6)
         protocols = global_cfg.get("default_protocols", {})
@@ -1278,7 +1338,7 @@ def deploy_server_worker(task_id, server_id):
         snell_mode = (server.get("snell_mode") or global_cfg.get("default_snell_mode") or "default").strip()
         if snell_mode not in ("default", "unshaped", "unsafe-raw"):
             snell_mode = "default"
-        env_exports.append(f"export SB_SNELL_MODE=\"{snell_mode}\"")
+        env_exports.append(_exp("SB_SNELL_MODE", snell_mode))
 
         # WARP mode (server override or global default)
         warp_mode = (server.get("warp_mode") or "").strip()
@@ -1286,24 +1346,24 @@ def deploy_server_worker(task_id, server_id):
             warp_mode = (global_cfg.get("default_warp_mode") or "off").strip()
         if warp_mode in ("ai", "v4", "v6", "all"):
             env_exports.append("export SB_ENABLE_WARP=1")
-            env_exports.append(f"export SB_WARP_MODE=\"{warp_mode}\"")
+            env_exports.append(_exp("SB_WARP_MODE", warp_mode))
         else:
             env_exports.append("export SB_ENABLE_WARP=0")
-            env_exports.append("export SB_WARP_MODE=\"ai\"")
+            env_exports.append("export SB_WARP_MODE='ai'")
 
         # Reality SNI (custom or auto-select)
         reality_sni = server.get("reality_sni", "").strip()
         if reality_sni:
-            env_exports.append(f"export REALITY_SNI=\"{reality_sni}\"")
+            env_exports.append(_exp("REALITY_SNI", reality_sni))
 
         # Domain & ACME
         if custom_domain:
-            env_exports.append(f"export INPUT_DOMAIN=\"{custom_domain}\"")
+            env_exports.append(_exp("INPUT_DOMAIN", custom_domain))
             if cf_dns_token:
-                env_exports.append("export SB_ACME_MODE=\"dns\"")
-                env_exports.append(f"export SB_CF_TOKEN=\"{cf_dns_token}\"")
+                env_exports.append("export SB_ACME_MODE='dns'")
+                env_exports.append(_exp("SB_CF_TOKEN", cf_dns_token))
             else:
-                env_exports.append("export SB_ACME_MODE=\"standalone\"")
+                env_exports.append("export SB_ACME_MODE='standalone'")
 
         # Argo (supports XHTTP+H3+stream-up / Both / VLESS+Trojan WS; fixed & quick tunnel + http2/quic/auto)
         argo_mode = (server.get("argo_mode") or "").strip()
@@ -1331,42 +1391,44 @@ def deploy_server_worker(task_id, server_id):
         if argo_is_on and argo_mode == "quick":
             argo_active = True
             env_exports.append("export SB_ARGO_DISABLE=0")
-            env_exports.append("export SB_ARGO_MODE=\"quick\"")
-            env_exports.append(f"export SB_ARGO_PROTOCOL=\"{argo_protocol}\"")
-            env_exports.append("export SB_ARGO_DOMAIN=\"\"")
-            env_exports.append("export SB_ARGO_TOKEN=\"\"")
-            env_exports.append(f"export SB_ARGO_TRANSPORT=\"{argo_transport}\"")
-            env_exports.append(f"export ARGO_TRANSPORT=\"{argo_transport}\"")
-            env_exports.append(f"export SB_ARGO_XHTTP_MODE=\"{argo_xhttp_mode}\"")
-            env_exports.append(f"export SB_ARGO_XHTTP_ALPN=\"{argo_xhttp_alpn}\"")
+            env_exports.append("export SB_ARGO_MODE='quick'")
+            env_exports.append(_exp("SB_ARGO_PROTOCOL", argo_protocol))
+            env_exports.append("export SB_ARGO_DOMAIN=''")
+            env_exports.append("export SB_ARGO_TOKEN=''")
+            env_exports.append(_exp("SB_ARGO_TRANSPORT", argo_transport))
+            env_exports.append(_exp("ARGO_TRANSPORT", argo_transport))
+            env_exports.append(_exp("SB_ARGO_XHTTP_MODE", argo_xhttp_mode))
+            env_exports.append(_exp("SB_ARGO_XHTTP_ALPN", argo_xhttp_alpn))
             argo_status_desc = f"已启用 (Quick Tunnel 临时隧道 | {argo_protocol} | {trans_label})"
         elif argo_is_on and argo_domain and argo_token:
             argo_active = True
             env_exports.append("export SB_ARGO_DISABLE=0")
-            env_exports.append("export SB_ARGO_MODE=\"fixed\"")
-            env_exports.append(f"export SB_ARGO_PROTOCOL=\"{argo_protocol}\"")
-            env_exports.append(f"export SB_ARGO_DOMAIN=\"{argo_domain}\"")
-            env_exports.append(f"export SB_ARGO_TOKEN=\"{argo_token}\"")
-            env_exports.append(f"export SB_ARGO_TRANSPORT=\"{argo_transport}\"")
-            env_exports.append(f"export ARGO_DOMAIN=\"{argo_domain}\"")
-            env_exports.append(f"export ARGO_TOKEN=\"{argo_token}\"")
-            env_exports.append(f"export ARGO_TRANSPORT=\"{argo_transport}\"")
-            env_exports.append(f"export SB_ARGO_XHTTP_MODE=\"{argo_xhttp_mode}\"")
-            env_exports.append(f"export SB_ARGO_XHTTP_ALPN=\"{argo_xhttp_alpn}\"")
+            env_exports.append("export SB_ARGO_MODE='fixed'")
+            env_exports.append(_exp("SB_ARGO_PROTOCOL", argo_protocol))
+            env_exports.append(_exp("SB_ARGO_DOMAIN", argo_domain))
+            env_exports.append(_exp("SB_ARGO_TOKEN", argo_token))
+            env_exports.append(_exp("SB_ARGO_TRANSPORT", argo_transport))
+            env_exports.append(_exp("ARGO_DOMAIN", argo_domain))
+            env_exports.append(_exp("ARGO_TOKEN", argo_token))
+            env_exports.append(_exp("ARGO_TRANSPORT", argo_transport))
+            env_exports.append(_exp("SB_ARGO_XHTTP_MODE", argo_xhttp_mode))
+            env_exports.append(_exp("SB_ARGO_XHTTP_ALPN", argo_xhttp_alpn))
             argo_status_desc = f"已启用 ({argo_domain} | {argo_protocol} | {trans_label})"
         else:
             env_exports.append("export SB_ARGO_DISABLE=1")
-            env_exports.append("export SB_ARGO_MODE=\"off\"")
-            env_exports.append("export SB_ARGO_DOMAIN=\"\"")
-            env_exports.append("export SB_ARGO_TOKEN=\"\"")
+            env_exports.append("export SB_ARGO_MODE='off'")
+            env_exports.append("export SB_ARGO_DOMAIN=''")
+            env_exports.append("export SB_ARGO_TOKEN=''")
             argo_status_desc = "未启用"
 
         append_task_log(task_id, f"部署参数就绪: 端口策略 [{port_info['allocated_summary']}], Argo 隧道 [{argo_status_desc}]", progress=55)
 
         ts = int(time.time())
+        q_surl = shlex.quote(script_url)
         deploy_cmd = f"""
 {chr(10).join(env_exports)}
-INSTALL_URLS="{script_url}?t={ts} {script_url} https://ghproxy.net/{script_url} https://fastly.jsdelivr.net/gh/kzhx666/sb-install-plus@main/install.sh https://cdn.jsdelivr.net/gh/kzhx666/sb-install-plus@main/install.sh"
+BASE_SURL={q_surl}
+INSTALL_URLS="${{BASE_SURL}}?t={ts} ${{BASE_SURL}} https://fastly.jsdelivr.net/gh/kzhx666/sb-install-plus@main/install.sh https://cdn.jsdelivr.net/gh/kzhx666/sb-install-plus@main/install.sh"
 
 DL_OK=0
 for u in $INSTALL_URLS; do
@@ -1543,6 +1605,7 @@ def get_secret_key():
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, 'w', encoding='utf-8') as f:
                 f.write(k)
+            _chmod_600(p)
             break
         except Exception:
             pass
@@ -1553,9 +1616,14 @@ SECRET_KEY = get_secret_key()
 FAILED_ATTEMPTS = {}
 FAILED_LOCKS = {}
 RATE_LIMIT_LOCK = threading.Lock()
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
 
 def get_client_ip():
-    return request.headers.get('X-Forwarded-For', request.remote_addr).split(',')[0].strip()
+    if TRUST_PROXY:
+        xff = request.headers.get('X-Forwarded-For', '').split(',')[0].strip()
+        if xff:
+            return xff
+    return (request.remote_addr or '0.0.0.0').strip()
 
 def check_ip_rate_limit(ip):
     now = time.time()
@@ -1572,6 +1640,15 @@ def check_ip_rate_limit(ip):
 def record_failed_attempt(ip):
     now = time.time()
     with RATE_LIMIT_LOCK:
+        if len(FAILED_ATTEMPTS) > 2048:
+            expired_ips = [k for k, v in FAILED_ATTEMPTS.items() if not v or now - v[-1] >= 60]
+            for k in expired_ips:
+                FAILED_ATTEMPTS.pop(k, None)
+            if len(FAILED_ATTEMPTS) > 2048:
+                FAILED_ATTEMPTS.clear()
+        if len(FAILED_LOCKS) > 2048:
+            for k in [k for k, exp in FAILED_LOCKS.items() if now >= exp]:
+                FAILED_LOCKS.pop(k, None)
         attempts = [t for t in FAILED_ATTEMPTS.get(ip, []) if now - t < 60]
         attempts.append(now)
         FAILED_ATTEMPTS[ip] = attempts
@@ -1681,12 +1758,30 @@ def require_authentication():
     if request.path in ['/api/login', '/api/init_auth', '/logout', '/api/fx']:
         return None
 
+    # Block rate-limited IPs when presenting explicit header/query credentials
+    has_explicit_cred = bool(
+        request.headers.get('Authorization')
+        or request.headers.get('X-API-Key')
+        or request.headers.get('X-Token')
+        or request.args.get('token')
+    )
+    if has_explicit_cred:
+        ip = get_client_ip()
+        allowed, err_msg = check_ip_rate_limit(ip)
+        if not allowed:
+            if request.path.startswith('/api/'):
+                return jsonify({"success": False, "message": err_msg}), 429
+            return "429 Too Many Requests", 429
+
     # Authenticated user handling
     if is_authenticated():
         # If accessing disabled /login path when a custom secret path is active, return 404
         if request.path == '/login' and cur_login_path != '/login':
             return "404 Not Found", 404
         return None
+
+    if has_explicit_cred:
+        record_failed_attempt(get_client_ip())
 
     # Block unauthenticated API access immediately
     if request.path.startswith('/api/'):
@@ -1825,7 +1920,7 @@ AUTO_INTERVAL_SEC = 600     # 10分钟
 AUTO_DAILY_SEC = 86400      # 24小时（送中+CN可达）
 
 # 送中检测 probe 脚本（与手动检测同一份）
-SZ_PROBE = 'echo IyEvdXNyL2Jpbi9lbnYgYmFzaAojIOmAgeS4reWPjOWHuuWPo+aOoua1i++8muacrOacuuWOn+eUnyArIFdBUlDvvIjoo4XkuobliIbmtYHmiY3mtYt3YXJw77yJCiMg6L6T5Ye6OiBOQVRJVkV8aXB8Z3xnbXxuYnx5ICDlkowgIFdBUlB8aXB8Z3xnbXxuYnx5ClAoKXsKICBUPSIkMSI7IHNoaWZ0CiAgSVA9JCgiJEAiIC1tIDEwIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCkKICBHPSQoIiRAIiAtbSAxMiAtbyAvZGV2L251bGwgLXcgJyV7cmVkaXJlY3RfdXJsfScgaHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgR009JCgiJEAiIC1tIDEyIC1BICdNb3ppbGxhLzUuMCAoaVBob25lOyBDUFUgaVBob25lIE9TIDE4XzAgbGlrZSBNYWMgT1MgWCkgQXBwbGVXZWJLaXQvNjA1LjEuMTUnIC1vIC9kZXYvbnVsbCAtdyAnJXtyZWRpcmVjdF91cmx9JyBodHRwczovL3d3dy5nb29nbGUuY29tLyAyPi9kZXYvbnVsbCkKICBOQj0kKCIkQCIgLUwgLW0gMTUgLW8gL2Rldi9udWxsIC13ICcle3VybF9lZmZlY3RpdmV9JyBodHRwczovL25vdGVib29rbG0uZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgWT0kKCIkQCIgLUwgLW0gMTUgJ2h0dHBzOi8vd3d3LnlvdXR1YmUuY29tL3JlZD9obD1lbicgMj4vZGV2L251bGwgfCBncmVwIC1pbyAnbm90IGF2YWlsYWJsZSBpbiB5b3VyIGNvdW50cnknIHwgaGVhZCAtMSkKICBlY2hvICIke1R9fCR7SVB9fCR7R318JHtHTX18JHtOQn18JHtZfSIKfQpQIE5BVElWRSBjdXJsIC00IC1zCmlmIGlwIGxpbmsgc2hvdyB3YXJwID4vZGV2L251bGwgMj4mMSAmJiBncmVwIC1xICcidGFnIjogIndhcnAtb3V0JyIgL2V0Yy9zaW5nLWJveC9jb25maWcuanNvbiAyPi9kZXYvbnVsbDsgdGhlbgogIFAgV0FSUCBjdXJsIC00IC1zIC0taW50ZXJmYWNlIHdhcnAKZmkK | base64 -d | bash'
+SZ_PROBE = 'echo IyEvdXNyL2Jpbi9lbnYgYmFzaAojIOmAgeS4reWPjOWHuuWPo+aOoua1i++8muacrOacuuWOn+eUnyArIFdBUlDvvIjlhoXmoLjnvZHljaEgLyBzaW5nLWJveCB3aXJlZ3VhcmQg5Ye656uZIC8g5Y6f55Sf5bey6LWwIFdBUlDvvIkKIyDovpPlh7o6CiMgICBOQVRJVkV8aXB8Z3xnbXxuYnx5CiMgICBXQVJQU1RBVEV8a2luZHxkZXRhaWwgICAgICAgICAga2luZDogbmF0aXZlX3dhcnAgfCBrZXJuZWxfb2sgfCBrZXJuZWxfb2ZmIHwgc2luZ2JveCB8IGFic2VudCB8IC4uLgojICAgV0FSUHxpcHxnfGdtfG5ifHkgICAgICAgICAgICAgIO+8iOiDveaOoua1i+WIsCBXQVJQIOWHuuWPo+aXtui+k+WHuu+8iQojICAgV0FSUElQfGlwCiMgICBOQVRJVkVXQVJQfG9ufG9mZgpleHBvcnQgUEFUSD0vdXNyL2xvY2FsL3NiaW46L3Vzci9sb2NhbC9iaW46L3Vzci9zYmluOi91c3IvYmluOi9zYmluOi9iaW4KClAoKXsKICBUPSIkMSI7IHNoaWZ0CiAgSVA9JCgiJEAiIC1tIDEwIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCkKICBHPSQoIiRAIiAtbSAxMiAtbyAvZGV2L251bGwgLXcgJyV7cmVkaXJlY3RfdXJsfScgaHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgR009JCgiJEAiIC1tIDEyIC1BICdNb3ppbGxhLzUuMCAoaVBob25lOyBDUFUgaVBob25lIE9TIDE4XzAgbGlrZSBNYWMgT1MgWCkgQXBwbGVXZWJLaXQvNjA1LjEuMTUnIC1vIC9kZXYvbnVsbCAtdyAnJXtyZWRpcmVjdF91cmx9JyBodHRwczovL3d3dy5nb29nbGUuY29tLyAyPi9kZXYvbnVsbCkKICBOQj0kKCIkQCIgLUwgLW0gMTUgLW8gL2Rldi9udWxsIC13ICcle3VybF9lZmZlY3RpdmV9JyBodHRwczovL25vdGVib29rbG0uZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgWT0kKCIkQCIgLUwgLW0gMTUgJ2h0dHBzOi8vd3d3LnlvdXR1YmUuY29tL3JlZD9obD1lbicgMj4vZGV2L251bGwgfCBncmVwIC1pbyAnbm90IGF2YWlsYWJsZSBpbiB5b3VyIGNvdW50cnknIHwgaGVhZCAtMSkKICBlY2hvICIke1R9fCR7SVB9fCR7R318JHtHTX18JHtOQn18JHtZfSIKfQoKIyDnlKggY2xvdWRmbGFyZSB0cmFjZSDliKTmlq3mn5DmnaHlh7rlj6PmmK/lkKbnnJ/nmoTnu4/ov4cgV0FSUO+8iOadg+WogeWIpOaNru+8jOavlOWvueavlCBJUCDlj6/pnaDvvIkKdHJhY2Vfd2FycCgpewogICIkQCIgLW0gMTAgaHR0cHM6Ly93d3cuY2xvdWRmbGFyZS5jb20vY2RuLWNnaS90cmFjZSAyPi9kZXYvbnVsbCB8IHNlZCAtbiAncy9ed2FycD0vL3AnIHwgaGVhZCAtMQp9CgpQIE5BVElWRSBjdXJsIC00IC1zCgpOQVRfV0FSUD0kKHRyYWNlX3dhcnAgY3VybCAtNCAtcykKZWNobyAiTkFUSVZFV0FSUHwke05BVF9XQVJQOi11bmtub3dufXwtIgoKIyAtLS0gMS4g5Y6f55Sf5Ye65Y+j5pys6Lqr5bey5ZyoIFdBUlAg5LiK77yI5bi46KeB5LqO5pW05py6IHdnY2Yg5YWo5bGA6Lev55Sx77yJLS0tCmlmIFsgIiROQVRfV0FSUCIgPSAib24iIF07IHRoZW4KICBlY2hvICJXQVJQU1RBVEV8bmF0aXZlX3dhcnB8bmF0aXZlLWVncmVzcy1pcy13YXJwIgogIGVjaG8gIldBUlBJUHwkKGN1cmwgLTQgLXMgLW0gOCBodHRwczovL2FwaS5pcGlmeS5vcmcgMj4vZGV2L251bGwpIgogIGV4aXQgMApmaQoKIyAtLS0gMi4g5YaF5qC4572R5Y2h77yId2ctcXVpY2sgLyB3Z2Nm77yJLS0tCldJRj0iIgpmb3IgYyBpbiB3YXJwIHdnY2Ygd2djZi13YXJwIHdhcnAtb3V0OyBkbwogIFsgLWUgIi9zeXMvY2xhc3MvbmV0LyRjIiBdICYmIHsgV0lGPSIkYyI7IGJyZWFrOyB9CmRvbmUKaWYgWyAteiAiJFdJRiIgXSAmJiBjb21tYW5kIC12IGlwID4vZGV2L251bGwgMj4mMTsgdGhlbgogIFdJRj0kKGlwIC1vIGxpbmsgMj4vZGV2L251bGwgfCBhd2sgLUYnOiAnICd7cHJpbnQgJDJ9JyB8IGdyZXAgLUUgJ14od2FycHx3Z2NmKScgfCBoZWFkIC0xKQpmaQoKaWYgWyAtbiAiJFdJRiIgXTsgdGhlbgogIFdfV0FSUD0kKHRyYWNlX3dhcnAgY3VybCAtNCAtcyAtLWludGVyZmFjZSAiJFdJRiIpCiAgaWYgWyAiJFdfV0FSUCIgPSAib24iIF07IHRoZW4KICAgIGVjaG8gIldBUlBTVEFURXxrZXJuZWxfb2t8JFdJRiIKICAgIFAgV0FSUCBjdXJsIC00IC1zIC0taW50ZXJmYWNlICIkV0lGIgogIGVsc2UKICAgICMg572R5Y2h5Zyo5L2G5Ye65Y+j5rKh6LWwIFdBUlDvvIjot6/nlLEv6KGo5pyq55Sf5pWI77yJCiAgICBlY2hvICJXQVJQU1RBVEV8a2VybmVsX29mZnwkV0lGLHdhcnA9JHtXX1dBUlA6LXVua25vd259IgogIGZpCiAgZXhpdCAwCmZpCgojIC0tLSAzLiBzaW5nLWJveCDlhoXnva4gd2lyZWd1YXJkIOWHuuermSAtLS0KU0JfQ0ZHPS9ldGMvc2luZy1ib3gvY29uZmlnLmpzb24KU0JfVEFHPSIiCmlmIFsgLWYgIiRTQl9DRkciIF0gJiYgY29tbWFuZCAtdiBweXRob24zID4vZGV2L251bGwgMj4mMTsgdGhlbgogIFNCX1RBRz0kKHB5dGhvbjMgLSAiJFNCX0NGRyIgPDwnUFknIDI+L2Rldi9udWxsCmltcG9ydCBqc29uLHN5cwp0cnk6CiAgICBjPWpzb24ubG9hZChvcGVuKHN5cy5hcmd2WzFdLGVuY29kaW5nPSJ1dGYtOCIpKQpleGNlcHQgRXhjZXB0aW9uOgogICAgc3lzLmV4aXQoMCkKZm9yIG8gaW4gYy5nZXQoIm91dGJvdW5kcyIsW10pOgogICAgdD1zdHIoby5nZXQoInRhZyIsIiIpKQogICAgaWYgdCBpbiAoIndhcnAtb3V0Iiwid2FycCIsIndhcnAtb3V0Ym91bmQiKSBhbmQgby5nZXQoInR5cGUiKSBpbiAoIndpcmVndWFyZCIsImRpcmVjdCIpOgogICAgICAgIHByaW50KHQpOyBicmVhawpQWQopCmZpCgppZiBbIC1uICIkU0JfVEFHIiBdICYmIGNvbW1hbmQgLXYgc2luZy1ib3ggPi9kZXYvbnVsbCAyPiYxOyB0aGVuCiAgV0lQPSQoc2luZy1ib3ggdG9vbHMgZmV0Y2ggLS1jb25maWcgIiRTQl9DRkciIC0tb3V0Ym91bmQgIiRTQl9UQUciIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCB8IHRyIC1kICdcclxuJykKICBpZiBbIC1uICIkV0lQIiBdOyB0aGVuCiAgICBlY2hvICJXQVJQU1RBVEV8c2luZ2JveHwkU0JfVEFHIgogICAgZWNobyAiV0FSUElQfCRXSVAiCiAgICBHPSQoc2luZy1ib3ggdG9vbHMgZmV0Y2ggLS1jb25maWcgIiRTQl9DRkciIC0tb3V0Ym91bmQgIiRTQl9UQUciIGh0dHBzOi8vd3d3Lmdvb2dsZS5jb20vIDI+L2Rldi9udWxsIHwgZ3JlcCAtaW8gJ2dvb2dsZVwuY29tXC5oa1x8Z29vZ2xlXC5jblx8Y29uc2VudFwuZ29vZ2xlXC5jb21cfHNvcnJ5JyB8IGhlYWQgLTEpCiAgICBlY2hvICJXQVJQfCRXSVB8JEd8fHwiCiAgZWxzZQogICAgZWNobyAiV0FSUFNUQVRFfHNpbmdib3hfcHJvYmVfZmFpbGVkfCRTQl9UQUciCiAgZmkKZWxpZiBbIC1uICIkU0JfVEFHIiBdOyB0aGVuCiAgZWNobyAiV0FSUFNUQVRFfHNpbmdib3hfbm9fYmluYXJ5fCRTQl9UQUciCmVsc2UKICBlY2hvICJXQVJQU1RBVEV8YWJzZW50fC0iCmZpCg== | base64 -d | bash'
 
 
 def _sz_judge(fields):
@@ -1859,20 +1954,38 @@ def sendzhong_status_one(server):
         code, out = runner.run_cmd(SZ_PROBE, timeout=150)
         runner.close()
         native_line = warp_line = ""
+        warp_state = "absent"
+        warp_ip = ""
         for ln in out.splitlines():
             ln = ln.strip()
             if ln.startswith("NATIVE|"):
                 native_line = ln
             elif ln.startswith("WARP|"):
                 warp_line = ln
+            elif ln.startswith("WARPSTATE|"):
+                parts = ln.split("|", 2)
+                warp_state = parts[1] if len(parts) > 1 else "absent"
+            elif ln.startswith("WARPIP|"):
+                warp_ip = ln.split("|", 1)[1].strip()
         if not native_line:
             return None
         native = _sz_judge(native_line.split("|")[1:6])
         warp = _sz_judge(warp_line.split("|")[1:6]) if warp_line and any(warp_line.split("|")[1:6]) else None
         main = warp if warp else native
+        # native_warp: 原生出口本身已在 WARP 上，无需再区分
+        warp_broken = warp_state in ("singbox_probe_failed", "singbox_no_binary", "kernel_off")
+        if warp:
+            probe_mode = "split"
+        elif warp_state == "native_warp":
+            probe_mode = "native_warp"
+        elif warp_state in ("singbox", "kernel_ok"):
+            probe_mode = "warp_ip_only"
+        else:
+            probe_mode = "native"
         return {
             "verdict": main["verdict"], "level": main["level"], "hits": main["hits"], "total": 4,
-            "exit_ip": main["exit_ip"], "probe_mode": "split" if warp else "native",
+            "exit_ip": main["exit_ip"], "probe_mode": probe_mode,
+            "warp_state": warp_state, "warp_ip": warp_ip, "warp_broken": warp_broken,
             "google_url": "", "google_sent": False, "iphone_sent": False,
             "notebooklm_sent": False, "youtube_sent": False, "detail": main["detail"],
             "native": native, "warp": warp,
@@ -1921,21 +2034,28 @@ def background_auto_daily():
     time.sleep(90)  # 启动后错峰，避免与三网/巡检同时抢资源
     while True:
         try:
-            servers = load_config().get("servers", [])
+            cfg_now = load_config()
+            servers = cfg_now.get("servers", [])
             if servers:
                 from concurrent.futures import ThreadPoolExecutor as _TPE
-                def one(srv):
-                    sz = cn = None
-                    try: sz = sendzhong_status_one(srv)
-                    except Exception: pass
-                    try: cn = cn_probe_one(srv)
-                    except Exception: pass
-                    return str(srv.get("id")), sz, cn
+                def one_sz(srv):
+                    try:
+                        return str(srv.get("id")), sendzhong_status_one(srv)
+                    except Exception:
+                        return str(srv.get("id")), None
                 # 送中每台SSH耗时较长，并发适当低
                 with _TPE(max_workers=min(5, len(servers))) as ex:
-                    for sid, sz, cn in ex.map(one, servers):
-                        _auto_update(sid, "sz_status", sz)
-                        _auto_update(sid, "cn_status", cn)
+                    for sid, sz in ex.map(one_sz, servers):
+                        if sz is not None:
+                            _auto_update(sid, "sz_status", sz)
+                # CN可达：优先走国内探针分片单SSH批量探测，未配探针机则走反向三网TCP+ICMP探测
+                try:
+                    cn_map = cn_probe_servers_smart(servers, cfg=cfg_now)
+                    for sid, cn in cn_map.items():
+                        if cn is not None:
+                            _auto_update(str(sid), "cn_status", cn)
+                except Exception as ce:
+                    print("[auto-daily] cn probe error: " + str(ce)[:120], flush=True)
                 print("[auto-daily] round done: " + str(len(servers)) + " servers @ " +
                       time.strftime("%H:%M:%S"), flush=True)
         except Exception as e:
@@ -1956,48 +2076,117 @@ def api_auto_status():
                         "interval_sec": AUTO_INTERVAL_SEC, "daily_sec": AUTO_DAILY_SEC})
 
 
+def _redact_uri_creds(uri):
+    """把节点 URI 的凭据段替换为 ***，保留 scheme/host/port。"""
+    u = str(uri or "")
+    if "://" not in u:
+        return u
+    scheme, rest = u.split("://", 1)
+    if scheme == "ss":
+        if "@" in rest:
+            return "ss://***@" + rest.split("@", 1)[1]
+        return "ss://***"
+    if "@" in rest:
+        return scheme + "://***@" + rest.split("@", 1)[1]
+    return u
+
+
+def _redact_nodes_data(nd):
+    if not isinstance(nd, dict):
+        return nd
+    out = {}
+    for k, v in nd.items():
+        if isinstance(v, list) and (k.endswith("nodes") or k in ("main_nodes", "argo_nodes")):
+            out[k] = [_redact_uri_creds(x) for x in v]
+        elif isinstance(v, dict):
+            out[k] = _redact_nodes_data(v)
+        else:
+            out[k] = v
+    return out
+
+
+def sanitize_server_for_client(srv):
+    s = json.loads(json.dumps(srv))
+    for secret_fld in ("password", "private_key", "argo_token", "komari_token"):
+        s[f"{secret_fld}_set"] = bool(s.get(secret_fld))
+        s[secret_fld] = ""
+    if "cached_nodes_data" in s:
+        s["cached_nodes_data"] = _redact_nodes_data(s.get("cached_nodes_data"))
+    return s
+
+
+def sanitize_global_for_client(g):
+    gc = json.loads(json.dumps(g or {}))
+    for secret_fld in ("admin_password", "push_token", "cf_dns_token", "cn_probe_password", "cn_probe_private_key"):
+        gc[f"{secret_fld}_set"] = bool(gc.get(secret_fld))
+        gc[secret_fld] = ""
+    if isinstance(gc.get("komari"), dict):
+        gc["komari"]["api_key_set"] = bool(gc["komari"].get("api_key"))
+        gc["komari"]["api_key"] = ""
+    return gc
+
+
 @app.route('/api/config', methods=['GET'])
 def get_config():
     cfg = load_config()
-    cfg_copy = json.loads(json.dumps(cfg))
-    cfg_copy.setdefault("global", {})["admin_password_set"] = bool(cfg.get("global", {}).get("admin_password"))
-    cfg_copy.setdefault("global", {})["admin_password"] = ""
-    # 注入自动三重检测的内存状态（送中/CN可达/三网），不写硬盘
+    cfg_copy = {
+        "global": sanitize_global_for_client(cfg.get("global", {})),
+        "servers": [sanitize_server_for_client(s) for s in cfg.get("servers", [])]
+    }
+    # 注入自动三重检测的内存状态（仅在内存状态时间戳比硬盘记录更新时采用）
     with AUTO_STATUS_LOCK:
         for srv in cfg_copy.get("servers", []):
             st = AUTO_STATUS.get(str(srv.get("id")))
             if st:
-                if st.get("sz_status") is not None: srv["sz_status"] = st["sz_status"]
-                if st.get("cn_status") is not None: srv["cn_status"] = st["cn_status"]
-                if st.get("isp_status") is not None: srv["isp_status"] = st["isp_status"]
+                if st.get("sz_status") is not None:
+                    srv["sz_status"] = _pick_newer_status(srv.get("sz_status"), st["sz_status"])
+                if st.get("cn_status") is not None:
+                    srv["cn_status"] = _pick_newer_status(srv.get("cn_status"), st["cn_status"])
+                if st.get("isp_status") is not None:
+                    srv["isp_status"] = _pick_newer_status(srv.get("isp_status"), st["isp_status"])
     return jsonify(cfg_copy)
 
 @app.route('/api/config/global', methods=['POST'])
 def update_global_config():
     payload = request.get_json() or {}
-    cfg = load_config()
-    if "admin_password" in payload:
-        new_p = str(payload["admin_password"]).strip()
-        if new_p:
-            cfg["global"]["admin_password"] = new_p
-        payload.pop("admin_password", None)
-    if "login_path" in payload:
-        clean_lp = re.sub(r'[^a-zA-Z0-9_\-]', '', str(payload["login_path"])).strip().lstrip('/')
-        payload["login_path"] = clean_lp if clean_lp else "login"
-    if "stealth_mode" in payload:
-        payload["stealth_mode"] = bool(payload["stealth_mode"])
-    cfg["global"].update(payload)
-    save_config(cfg)
-    return jsonify({"success": True, "data": cfg["global"]})
+    with config_lock:
+        cfg = load_config()
+        g = cfg.setdefault("global", {})
+        # 敏感字段留空代表保持原值不变（除非显式传 clear_<field>=True）
+        for secret_fld in ("admin_password", "push_token", "cf_dns_token", "cn_probe_password", "cn_probe_private_key"):
+            if secret_fld in payload:
+                val = str(payload.get(secret_fld) or "")
+                if secret_fld != "cn_probe_password":
+                    val = val.strip()
+                if payload.get(f"clear_{secret_fld}"):
+                    g[secret_fld] = ""
+                elif val:
+                    g[secret_fld] = val
+                payload.pop(secret_fld, None)
+            payload.pop(f"clear_{secret_fld}", None)
+        if "login_path" in payload:
+            clean_lp = re.sub(r'[^a-zA-Z0-9_\-]', '', str(payload["login_path"])).strip().lstrip('/')
+            payload["login_path"] = clean_lp if clean_lp else "login"
+        if "stealth_mode" in payload:
+            payload["stealth_mode"] = bool(payload["stealth_mode"])
+        g.update(payload)
+        save_config_unlocked(cfg)
+        safe_g = sanitize_global_for_client(g)
+    return jsonify({"success": True, "data": safe_g})
 
 @app.route('/api/test_push_target', methods=['POST'])
 def test_push_target():
     data = request.get_json() or {}
     url = (data.get('url') or '').strip().rstrip('/')
     token = (data.get('token') or '').strip()
+    if not token:
+        token = (load_config().get("global", {}).get("push_token") or "").strip()
 
     if not url:
         return jsonify({"success": False, "message": "面板 URL 不能为空"}), 400
+    parsed_u = urllib.parse.urlparse(url)
+    if parsed_u.scheme not in ('http', 'https') or not parsed_u.netloc:
+        return jsonify({"success": False, "message": "面板 URL 必须为合法的 http:// 或 https:// 地址"}), 400
 
     if not REQUESTS_AVAILABLE:
         return jsonify({"success": True, "message": "requests 模块未安装，跳过预检"}), 200
@@ -2146,156 +2335,638 @@ def api_server_nodes(server_id):
 
 
 # ------------------------------------------------------------------------------
-# 国内探活：从一台国内机器（默认阿里云成都）发起到各节点的 TCP/ICMP 探测
+# 国内探活：支持「国内探针机正向探测（TCP代理端口+SSH端口+ICMP+UDP，兼容IPv4/IPv6/NAT）」
+# 与「免探针机反向国内三网 TCP+ICMP 可达探测（未配置国内探针机时自动兜底）」双引擎
 # ------------------------------------------------------------------------------
 CN_PROBE_SCRIPT = r"""
 import socket, subprocess, json, sys, time, re
 from concurrent.futures import ThreadPoolExecutor
 
-targets = json.load(open(sys.argv[1]))
-out = []
+targets = json.load(open(sys.argv[1], encoding="utf-8"))
 
 
-def tcp_probe(ip, port, timeout=4.0):
-    s = socket.socket()
-    s.settimeout(timeout)
+def clean_host(h):
+    h = (h or "").strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    return h
+
+
+def tcp_probe(ip, port, timeout=3.0):
+    ch = clean_host(ip)
     st = time.time()
+    s = None
     try:
-        s.connect((ip, port))
+        s = socket.create_connection((ch, int(port)), timeout=timeout)
         return True, round((time.time() - st) * 1000, 1), ""
     except Exception as e:
         return False, None, type(e).__name__
     finally:
-        s.close()
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
 
 
 def ping_probe(ip):
-    try:
-        p = subprocess.run(["ping", "-c", "3", "-W", "2", ip],
-                           capture_output=True, text=True, timeout=16)
-        m = re.search(r"= [\d.]+/([\d.]+)/", p.stdout)
-        if m:
-            return float(m.group(1))
-    except Exception:
-        pass
+    ch = clean_host(ip)
+    if not ch:
+        return None
+    is_v6 = ":" in ch
+    cmds = [["ping", "-6", "-c", "3", "-W", "2", ch], ["ping6", "-c", "3", "-W", "2", ch]] if is_v6 else [["ping", "-c", "3", "-W", "2", ch]]
+    for cmd in cmds:
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            m = re.search(r"=\s*[\d.]+/([\d.]+)/", p.stdout or "")
+            if m:
+                return round(float(m.group(1)), 1)
+            times = [float(x) for x in re.findall(r"time[=<]([\d.]+)", p.stdout or "")]
+            if times:
+                return round(sum(times) / len(times), 1)
+        except FileNotFoundError:
+            continue
+        except Exception:
+            break
     return None
 
 
 def udp_probe(ip, port, timeout=1.5):
-    # 只做「主机是否活着」的弱判据：发 UDP 后若回 ICMP 端口不可达则主机在线
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(timeout)
+    # 三态: True=有响应/端口明确开放; False=明确关闭; None=超时(可能开放也可能被过滤)
+    ch = clean_host(ip)
+    s = None
     try:
-        s.connect((ip, port))
+        infos = socket.getaddrinfo(ch, int(port), socket.AF_UNSPEC, socket.SOCK_DGRAM)
+        if not infos:
+            return False
+        af, socktype, proto, _, sockaddr = infos[0]
+        s = socket.socket(af, socktype, proto)
+        s.settimeout(timeout)
+        s.connect(sockaddr)
         s.send(b"\x00" * 64)
         try:
             s.recv(2048)
             return True
         except ConnectionRefusedError:
             return True
+        except socket.timeout:
+            return None
         except Exception:
-            return False
+            return None
     except Exception:
         return False
     finally:
-        s.close()
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+def uniq_ports(seq):
+    res = []
+    for p in (seq or []):
+        try:
+            pv = int(p)
+        except Exception:
+            continue
+        if 0 < pv <= 65535 and pv not in res:
+            res.append(pv)
+    return res
 
 
 def one(t):
-    ip = t.get("host")
-    ports = []
-    for p in [t.get("port"), t.get("ssh_port"), 22]:
-        try:
-            p = int(p)
-        except Exception:
-            continue
-        if p > 0 and p not in ports:
-            ports.append(p)
-    res = {"host": ip, "ports": ports, "tcp_ok": False, "tcp_port": None,
-           "tcp_ms": None, "ping_ms": None, "udp_alive": False, "err": ""}
-    for p in ports:
+    ip = t.get("host") or ""
+    sid = str(t.get("id") or "")
+    is_nat = bool(t.get("is_nat"))
+    sb_running = bool(t.get("singbox_running"))
+    proxy_tcp = uniq_ports(t.get("proxy_tcp_ports"))
+    proxy_udp = uniq_ports(t.get("proxy_udp_ports"))
+    port_pool = uniq_ports(t.get("port_pool"))
+    ssh_ports = uniq_ports([t.get("ssh_port"), t.get("port")])
+    # NAT 机没有独立公网入口，必须把整个映射端口池纳入候选
+    if is_nat and port_pool:
+        proxy_tcp = uniq_ports(proxy_tcp + port_pool)[:24]
+    all_tcp = uniq_ports(proxy_tcp + ssh_ports)[:32]
+
+    res = {
+        "id": sid,
+        "host": ip,
+        "ports": all_tcp,
+        "proxy_tcp_ports": proxy_tcp,
+        "tcp_ok": False,
+        "proxy_tcp_ok": False,
+        "ssh_tcp_ok": False,
+        "proxy_port_blocked": False,
+        "tcp_port": None,
+        "tcp_ms": None,
+        "ping_ms": None,
+        "udp_alive": False,
+        "udp_maybe": False,
+        "is_nat": is_nat,
+        "err": "",
+    }
+
+    # 1. 优先探测实际代理 TCP 端口（Reality / AnyTLS / Snell 等）
+    for p in proxy_tcp:
         ok, ms, err = tcp_probe(ip, p)
         if ok:
             res["tcp_ok"] = True
+            res["proxy_tcp_ok"] = True
             res["tcp_port"] = p
             res["tcp_ms"] = ms
             break
         if not res["err"]:
             res["err"] = err
+
+    # 2. 探测配置的 SSH 端口（NAT 机器绝不回退宿主机 22 端口，防止假阳性）
+    for p in ssh_ports:
+        if p in proxy_tcp and res["proxy_tcp_ok"]:
+            break
+        ok, ms, err = tcp_probe(ip, p)
+        if ok:
+            res["ssh_tcp_ok"] = True
+            if not res["tcp_ok"]:
+                res["tcp_ok"] = True
+                res["tcp_port"] = p
+                res["tcp_ms"] = ms
+            break
+        if not res["err"]:
+            res["err"] = err
+
+    # 3. ICMP Ping（NAT 共享 IP 的 Ping 仅反映宿主机是否被墙，不单独作为容器存活依据）
     res["ping_ms"] = ping_probe(ip)
-    if not res["tcp_ok"] and not res["ping_ms"] and ports:
-        res["udp_alive"] = udp_probe(ip, ports[0])
+
+    # 若 Sing-box 正在运行且存在代理 TCP 端口，但所有代理 TCP 端口均不通而 SSH/ICMP 能通，标记疑似代理端口被封
+    if sb_running and proxy_tcp and (not res["proxy_tcp_ok"]) and (res["ssh_tcp_ok"] or res["ping_ms"] is not None):
+        res["proxy_port_blocked"] = True
+        if not res["err"]:
+            res["err"] = "ProxyPortBlocked"
+
+    # 4. UDP 辅助探测（优先代理 UDP 端口如 Hy2/TUIC，再尝试端口池/SSH 端口）
+    udp_candidates = uniq_ports(proxy_udp + port_pool + all_tcp)
+    if not res["tcp_ok"] and (res["ping_ms"] is None or is_nat) and udp_candidates:
+        for up in udp_candidates[:6]:
+            st = udp_probe(ip, up)
+            if st is True:
+                res["udp_alive"] = True
+                break
+            if st is None:
+                res["udp_maybe"] = True
+
     return res
 
 
 with ThreadPoolExecutor(max_workers=8) as ex:
     out = list(ex.map(one, targets))
 
-print("CNPROBE_JSON:" + json.dumps(out))
+print("CNPROBE_JSON:" + json.dumps(out, ensure_ascii=False))
 """
 
-def cn_probe_run(targets):
-    """targets: [{'host':..,'port':..}] -> 探测结果列表；失败抛异常"""
-    cfg = load_config()
+# 免探针机反向探测脚本：在目标海外 VPS 上对国内三网代表节点做 TCP(443/53/80) 握手 + ICMP 探测
+REVERSE_CN_PROBE_SH = r"""#!/usr/bin/env bash
+python3 - <<'PY' 2>/dev/null || python - <<'PY' 2>/dev/null
+import socket, subprocess, time, json, re
+
+TCP_TARGETS = [
+    ("电信TCP", "220.181.38.148", 443),
+    ("阿里云DNS", "223.5.5.5", 443),
+    ("腾讯DNS", "119.29.29.29", 443),
+    ("电信DNS", "61.139.2.69", 53),
+    ("联通DNS", "119.6.6.6", 53),
+]
+PING_TARGETS = ["61.139.2.69", "119.6.6.6", "183.221.253.100"]
+
+tcp_samples = []
+last_err = ""
+for _, h, p in TCP_TARGETS:
+    s = None
+    st = time.time()
+    try:
+        s = socket.create_connection((h, p), timeout=2.5)
+        tcp_samples.append((p, round((time.time() - st) * 1000, 1)))
+        if len(tcp_samples) >= 2:
+            break
+    except Exception as e:
+        if not last_err:
+            last_err = type(e).__name__
+    finally:
+        if s is not None:
+            try: s.close()
+            except Exception: pass
+
+ping_samples = []
+for h in PING_TARGETS:
+    try:
+        pr = subprocess.run(["ping", "-c", "1", "-W", "2", h], capture_output=True, text=True, timeout=4)
+        m = re.search(r"time[=<]([\d.]+)", pr.stdout or "")
+        if m:
+            ping_samples.append(round(float(m.group(1)), 1))
+    except Exception:
+        pass
+
+best_tcp = min(tcp_samples, key=lambda x: x[1]) if tcp_samples else (None, None)
+best_ping = round(sum(ping_samples) / len(ping_samples), 1) if ping_samples else None
+print("REV_CN_JSON:" + json.dumps({
+    "tcp_ok": best_tcp[1] is not None,
+    "tcp_port": best_tcp[0],
+    "tcp_ms": best_tcp[1],
+    "ping_ms": best_ping,
+    "err": "" if (best_tcp[1] is not None or best_ping is not None) else (last_err or "Timeout"),
+}))
+PY
+"""
+
+
+def _port_range_ports(pr):
+    """把 '10020-10039' / '10020,10021' 解析成端口列表（NAT 端口池），去重保序。"""
+    out = []
+    for seg in str(pr or "").replace("\uff0c", ",").split(","):
+        seg = seg.strip()
+        if not seg:
+            continue
+        if "-" in seg:
+            try:
+                a, b = seg.split("-", 1)
+                a, b = int(a.strip()), int(b.strip())
+                if 0 < a <= b <= 65535 and (b - a) <= 200:
+                    out.extend(range(a, b + 1))
+            except Exception:
+                pass
+        elif seg.isdigit():
+            p = int(seg)
+            if 0 < p <= 65535:
+                out.append(p)
+    seen = set()
+    return [p for p in out if not (p in seen or seen.add(p))]
+
+
+def _is_private_host(h):
+    """私网/CGNAT/回环/链路本地一律视为「无独立公网入口」，正向探测不可作为可达依据。
+    注意 100.64.0.0/10（CGNAT、Tailscale 常用段）在部分 Python 版本里 is_private 仍为 False，需显式判断。"""
+    try:
+        import ipaddress as _ip
+        ip = _ip.ip_address(str(h or "").strip().strip("[]"))
+        if ip.version == 4:
+            if ip in _ip.ip_network("100.64.0.0/10"):
+                return True
+        return bool(ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_reserved or ip.is_unspecified)
+    except Exception:
+        return False
+
+
+def _extract_server_probe_target(server, cfg=None):
+    """提取单台 VPS 的真实代理端口（TCP/UDP）与 SSH 端口，杜绝 NAT 机回退 22 端口误判。"""
+    ssh_port = int(server.get("port") or server.get("ssh_port") or 22)
+    host = (server.get("host") or "").strip()
+    port_pool = _port_range_ports(server.get("port_range"))
+    is_nat = (server.get("port_mode") == "nat") or (ssh_port != 22 and bool(port_pool)) or _is_private_host(host)
+    proxy_tcp = []
+    proxy_udp = []
+
+    ndata = server.get("cached_nodes_data")
+    if isinstance(ndata, dict):
+        for uri in (ndata.get("main_nodes") or []):
+            u = str(uri or "").strip()
+            if "://" not in u:
+                continue
+            scheme = u.split("://", 1)[0].lower()
+            m = re.search(r"@(?:\[[^\]]+\]|[^:@/?#]+):(\d+)", u)
+            if not m:
+                m = re.search(r"://(?:\[[^\]]+\]|[^:@/?#]+):(\d+)", u)
+            if m:
+                p = int(m.group(1))
+                if scheme in ("hysteria2", "hy2", "tuic"):
+                    if p not in proxy_udp:
+                        proxy_udp.append(p)
+                else:
+                    if p not in proxy_tcp:
+                        proxy_tcp.append(p)
+            pm = re.search(r"[?&](?:ports|mport)=([0-9,-]+)", u)
+            if pm:
+                for p in _port_range_ports(pm.group(1)):
+                    if p not in proxy_udp:
+                        proxy_udp.append(p)
+
+    if not proxy_tcp and not proxy_udp and port_pool:
+        if server.get("port_mode") == "nat":
+            try:
+                pi = calculate_ports(server, (cfg or {}).get("global", {}))
+                for k in ("p_reality", "p_anytls", "p_snell"):
+                    if pi.get(k) and int(pi[k]) > 0 and int(pi[k]) not in proxy_tcp:
+                        proxy_tcp.append(int(pi[k]))
+                for k in ("p_hy2", "p_tuic"):
+                    if pi.get(k) and int(pi[k]) > 0 and int(pi[k]) not in proxy_udp:
+                        proxy_udp.append(int(pi[k]))
+            except Exception:
+                pass
+        # 兜底：NAT 端口池全量作为候选（映射端口通常 TCP/UDP 同号）
+        for p in port_pool[:20]:
+            if p not in proxy_tcp and p not in proxy_udp:
+                proxy_tcp.append(p)
+
+    lcr = server.get("last_check_result") or {}
+    return {
+        "id": str(server.get("id") or ""),
+        "host": host,
+        "port": ssh_port,
+        "ssh_port": ssh_port,
+        "proxy_tcp_ports": proxy_tcp,
+        "proxy_udp_ports": proxy_udp,
+        "port_pool": port_pool[:20],
+        "is_nat": is_nat,
+        "singbox_running": bool(lcr.get("singbox_running")),
+    }
+
+
+def _has_forward_cn_probe(cfg=None):
+    if cfg is None:
+        cfg = load_config()
     g = cfg.get("global", {})
-    if not g.get("cn_probe_enabled", True):
-        raise Exception("国内探活未启用")
-    host = g.get("cn_probe_host") or ""
+    return bool(g.get("cn_probe_enabled") and (g.get("cn_probe_host") or "").strip())
+
+
+def cn_probe_run(targets, override_probe_cfg=None):
+    """通过国内探针机（或本机 local）正向批量探测 targets 列表；失败抛异常。"""
+    cfg = load_config()
+    g = dict(cfg.get("global", {}))
+    if isinstance(override_probe_cfg, dict):
+        g.update(override_probe_cfg)
+    if override_probe_cfg is None and not g.get("cn_probe_enabled", False):
+        raise Exception("国内探针未启用")
+    host = (g.get("cn_probe_host") or "").strip()
     if not host:
         raise Exception("未配置国内探针主机")
+
+    run_uid = uuid.uuid4().hex[:10]
+    if host.lower() in ("127.0.0.1", "localhost", "::1", "local"):
+        import tempfile
+        tf_py = os.path.join(tempfile.gettempdir(), f"cnprobe_{run_uid}.py")
+        tf_js = os.path.join(tempfile.gettempdir(), f"cnprobe_{run_uid}.json")
+        try:
+            with open(tf_py, "w", encoding="utf-8") as f:
+                f.write(CN_PROBE_SCRIPT)
+            with open(tf_js, "w", encoding="utf-8") as f:
+                json.dump(targets, f, ensure_ascii=False)
+            pr = subprocess.run([sys.executable, tf_py, tf_js], capture_output=True, text=True, timeout=90)
+            out = (pr.stdout or "") + "\n" + (pr.stderr or "")
+            line = next((l for l in out.splitlines() if "CNPROBE_JSON:" in l), None)
+            if not line:
+                raise Exception(f"本地探针未返回结果: {out[-160:]}")
+            return json.loads(line.split("CNPROBE_JSON:", 1)[1])
+        finally:
+            for p in (tf_py, tf_js):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
     import base64 as _b64
-    payload = _b64.b64encode(json.dumps(targets).encode()).decode()
-    script_b64 = _b64.b64encode(CN_PROBE_SCRIPT.encode()).decode()
-    runner = SSHRunner(host, g.get("cn_probe_port", 22), g.get("cn_probe_user", "root"),
-                       g.get("cn_probe_password", ""), g.get("cn_probe_private_key", ""), timeout=12)
+    payload = _b64.b64encode(json.dumps(targets, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    script_b64 = _b64.b64encode(CN_PROBE_SCRIPT.encode("utf-8")).decode("ascii")
+    runner = SSHRunner(
+        host,
+        g.get("cn_probe_port", 22),
+        g.get("cn_probe_user", "root"),
+        g.get("cn_probe_password", ""),
+        g.get("cn_probe_private_key", ""),
+        timeout=12,
+    )
+    py_f = f"/tmp/cnprobe_{run_uid}.py"
+    js_f = f"/tmp/cnprobe_{run_uid}.json"
     try:
         runner.connect()
-        cmd = (f"echo {script_b64} | base64 -d > /tmp/cnprobe.py && "
-               f"echo {payload} | base64 -d > /tmp/cnprobe.json && "
-               f"python3 /tmp/cnprobe.py /tmp/cnprobe.json")
-        code, out = runner.run_cmd(cmd, timeout=90)
-        line = next((l for l in out.splitlines() if l.startswith("CNPROBE_JSON:")), None)
+        cmd = (
+            f"echo {script_b64} | base64 -d > {py_f} && "
+            f"echo {payload} | base64 -d > {js_f} && "
+            f"(python3 {py_f} {js_f} 2>&1 || python {py_f} {js_f} 2>&1); "
+            f"rm -f {py_f} {js_f}"
+        )
+        code, out = runner.run_cmd(cmd, timeout=90, pty=False)
+        line = next((l for l in out.splitlines() if "CNPROBE_JSON:" in l), None)
         if not line:
-            raise Exception(f"探针未返回结果: {out[-160:]}")
-        return json.loads(line[len("CNPROBE_JSON:"):])
+            raise Exception(f"国内探针机未返回有效结果 (请确认探针机已安装 python3): {out.strip()[-180:]}")
+        return json.loads(line.split("CNPROBE_JSON:", 1)[1])
     finally:
         runner.close()
 
-def _cn_record(r):
-    """把远端原始探测结果整理成面板记录：TCP 通 / ICMP 通 / UDP 有回应，任一成立即视为可达"""
+
+def _cn_record(r, probe_mode="forward"):
+    """把探测原始结果整理为标准面板记录。"""
     ping_ms = r.get("ping_ms")
     tcp_ok = bool(r.get("tcp_ok"))
     udp_alive = bool(r.get("udp_alive"))
-    reachable = bool(tcp_ok or ping_ms is not None or udp_alive)
-    if tcp_ok:
-        method = "tcp"
-    elif ping_ms is not None:
-        method = "icmp"
-    elif udp_alive:
-        method = "udp"
+    is_nat = bool(r.get("is_nat"))
+    proxy_blocked = bool(r.get("proxy_port_blocked"))
+
+    udp_maybe = bool(r.get("udp_maybe"))
+    if is_nat and probe_mode == "forward":
+        # NAT 共享 IP 主机：宿主机 ICMP 通不代表容器端口可达，必须以分配的 TCP/UDP 端口为准
+        reachable = bool(tcp_ok or udp_alive)
+        err = r.get("err", "")
+        if not reachable and udp_maybe:
+            # UDP 端口超时：NAT 映射端口通常确实开放，但 QUIC 不回垃圾包，无法确证
+            reachable = True
+            err = "UDP端口超时(可能开放，无法确证)"
+        if not reachable and ping_ms is not None and not err:
+            err = "NAT端口不通(宿主机ICMP通)"
     else:
-        method = "none"
+        reachable = bool(tcp_ok or ping_ms is not None or udp_alive)
+        err = r.get("err", "")
+
+    if probe_mode == "reverse":
+        method = "reverse_tcp" if tcp_ok else ("reverse_icmp" if ping_ms is not None else "none")
+    else:
+        if tcp_ok:
+            method = "tcp"
+        elif ping_ms is not None and not is_nat:
+            method = "icmp"
+        elif udp_alive:
+            method = "udp"
+        elif udp_maybe:
+            method = "udp_maybe"
+        else:
+            method = "none"
+
     return {
         "reachable": reachable,
+        "probe_mode": probe_mode,
         "method": method,
         "tcp_ok": tcp_ok,
+        "proxy_tcp_ok": bool(r.get("proxy_tcp_ok")),
+        "proxy_port_blocked": proxy_blocked,
         "tcp_ms": r.get("tcp_ms"),
         "tcp_port": r.get("tcp_port"),
         "ping_ms": ping_ms,
         "udp_alive": udp_alive,
+        "udp_maybe": udp_maybe,
         "ports_tried": r.get("ports") or [],
-        "err": r.get("err", ""),
+        "err": err,
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
 
-def cn_probe_one(server):
-    r = cn_probe_run([{
-        "host": server.get("host"),
-        "port": server.get("port"),
-        "ssh_port": server.get("ssh_port"),
-    }])[0]
-    return _cn_record(r)
+def cn_reverse_probe_one(server, cfg=None):
+    """免国内探针机模式：SSH 登录目标 VPS 反向探测国内三网 TCP(443/53) + ICMP 连通性。"""
+    if cfg is None:
+        cfg = load_config()
+    g = cfg.get("global", {})
+    import base64 as _b64
+    sh_b64 = _b64.b64encode(REVERSE_CN_PROBE_SH.encode("utf-8")).decode("ascii")
+    runner = SSHRunner(
+        server.get("host"),
+        server.get("port", 22),
+        server.get("user") or g.get("default_ssh_user", "root"),
+        server.get("password", ""),
+        server.get("private_key", ""),
+        timeout=12,
+    )
+    try:
+        runner.connect()
+        code, out = runner.run_cmd(f"echo {sh_b64} | base64 -d | bash", timeout=35, pty=False)
+        line = next((l for l in out.splitlines() if "REV_CN_JSON:" in l), None)
+        if line:
+            raw = json.loads(line.split("REV_CN_JSON:", 1)[1])
+            return _cn_record(raw, probe_mode="reverse")
+        # 若远端无 python，降级用内置 ISP_PING_SH 结果推导
+        isp_res = isp_ping_server(server)
+        ok_ms = [d["ms"] for d in isp_res.values() if isinstance(d, dict) and d.get("ok") and d.get("ms") is not None]
+        avg_ping = round(sum(ok_ms) / len(ok_ms), 1) if ok_ms else None
+        return _cn_record({"tcp_ok": False, "ping_ms": avg_ping, "err": "" if avg_ping is not None else "AllISPTimeout"}, probe_mode="reverse")
+    except Exception as e:
+        return {
+            "reachable": False,
+            "probe_mode": "reverse",
+            "method": "none",
+            "tcp_ok": False,
+            "proxy_tcp_ok": False,
+            "proxy_port_blocked": False,
+            "tcp_ms": None,
+            "tcp_port": None,
+            "ping_ms": None,
+            "udp_alive": False,
+            "ports_tried": [],
+            "err": f"VPS SSH不可达: {str(e)[:80]}",
+            "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    finally:
+        runner.close()
+
+
+def cn_probe_one(server, cfg=None):
+    if cfg is None:
+        cfg = load_config()
+    if _has_forward_cn_probe(cfg):
+        t = _extract_server_probe_target(server, cfg=cfg)
+        r = cn_probe_run([t])[0]
+        return _cn_record(r, probe_mode="forward")
+    return cn_reverse_probe_one(server, cfg=cfg)
+
+
+def cn_probe_servers_smart(servers, cfg=None):
+    """对多台 VPS 执行智能国内探活，返回 {server_id: cn_record}。"""
+    if cfg is None:
+        cfg = load_config()
+    results = {}
+    if not servers:
+        return results
+    if _has_forward_cn_probe(cfg):
+        chunk_size = 15
+        for start in range(0, len(servers), chunk_size):
+            batch = servers[start:start + chunk_size]
+            targets = [_extract_server_probe_target(s, cfg=cfg) for s in batch]
+            batch_res = cn_probe_run(targets)
+            by_id = {str(r.get("id") or ""): r for r in batch_res}
+            for idx, srv in enumerate(batch):
+                sid = str(srv.get("id") or "")
+                r = by_id.get(sid) or (batch_res[idx] if idx < len(batch_res) else None)
+                if r:
+                    results[sid] = _cn_record(r, probe_mode="forward")
+        _annotate_reverse_for_unreachable(servers, results, cfg=cfg)
+        return results
+
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    def _one(srv):
+        return str(srv.get("id") or ""), cn_reverse_probe_one(srv, cfg=cfg)
+    with _TPE(max_workers=min(8, len(servers))) as ex:
+        for sid, rec in ex.map(_one, servers):
+            results[sid] = rec
+    return results
+
+
+def _annotate_reverse_for_unreachable(servers, results, cfg=None):
+    """正向探测判不可达的机器，补一次反向探测，仅用于区分「主机在线但入站不通」与「整机失联」。
+    反向结果不覆盖 reachable（方向相反，不能作为入站可达依据），只写入 reverse_check 供 UI 展示。"""
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    pending = []
+    for srv in servers:
+        sid = str(srv.get("id") or "")
+        rec = results.get(sid) or {}
+        if rec and not rec.get("reachable"):
+            pending.append(srv)
+    if not pending:
+        return
+    def _one(srv):
+        try:
+            return str(srv.get("id") or ""), cn_reverse_probe_one(srv, cfg=cfg)
+        except Exception:
+            return str(srv.get("id") or ""), None
+    with _TPE(max_workers=min(8, len(pending))) as ex:
+        for sid, rev in ex.map(_one, pending):
+            rec = results.get(sid)
+            if rec is None:
+                continue
+            rec["reverse_check"] = {
+                "reachable": bool(rev and rev.get("reachable")),
+                "method": (rev or {}).get("method"),
+                "tcp_ms": (rev or {}).get("tcp_ms"),
+                "ping_ms": (rev or {}).get("ping_ms"),
+                "err": (rev or {}).get("err", ""),
+            }
+
+
+@app.route('/api/test_cn_probe', methods=['POST'])
+def api_test_cn_probe():
+    """测试国内探活中转机的 SSH 连通性与 Python3 探测环境。"""
+    data = request.get_json(silent=True) or {}
+    cfg = load_config()
+    g = cfg.get("global", {})
+    host = (data.get("host") or g.get("cn_probe_host") or "").strip()
+    if not host:
+        return jsonify({"success": False, "message": "请先填写国内探针机 IP 或域名（若本面板就在国内，可填 127.0.0.1）"}), 400
+    port = int(data.get("port") or g.get("cn_probe_port") or 22)
+    user = (data.get("user") or g.get("cn_probe_user") or "root").strip() or "root"
+    pwd = data.get("password") if data.get("password") else g.get("cn_probe_password", "")
+    pkey = data.get("private_key") if data.get("private_key") else g.get("cn_probe_private_key", "")
+    override = {
+        "cn_probe_enabled": True,
+        "cn_probe_host": host,
+        "cn_probe_port": port,
+        "cn_probe_user": user,
+        "cn_probe_password": pwd,
+        "cn_probe_private_key": pkey,
+    }
+    try:
+        st = time.time()
+        res = cn_probe_run([{
+            "id": "self_test",
+            "host": "223.5.5.5",
+            "port": 443,
+            "ssh_port": 443,
+            "proxy_tcp_ports": [443],
+            "proxy_udp_ports": [],
+            "is_nat": False,
+            "singbox_running": False,
+        }], override_probe_cfg=override)
+        cost_ms = int((time.time() - st) * 1000)
+        r0 = res[0] if res else {}
+        return jsonify({
+            "success": True,
+            "message": f"国内探针机连通正常！探针→阿里云DNS:443 TCP={r0.get('tcp_ms') or '-'}ms (总耗时 {cost_ms}ms)",
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": f"国内探针测试失败: {e}"}), 400
 
 
 # ------------------------------------------------------------------------------
@@ -2454,6 +3125,7 @@ def isp_ping_single(server_id):
                         x["isp_status"] = r
                         break
                 save_config_unlocked(cur)
+            _auto_update(str(server_id), "isp_status", r)
             parts = []
             for isp, d in r.items():
                 ms = d.get("ms")
@@ -2495,6 +3167,7 @@ def isp_ping_all():
                             x["isp_status"] = r
                             break
                     save_config_unlocked(cur)
+                _auto_update(str(srv.get("id")), "isp_status", r)
                 name = srv.get("name") or srv.get("host")
                 append_task_log(task_id, "[" + str(name) + "] " +
                                 " / ".join(isp + ":" + (str(d.get("ms")) + "ms" if d.get("ms") is not None else "超时")
@@ -2530,114 +3203,126 @@ def add_server():
     if not tag_argo or tag_argo.endswith("-Argo") or tag_argo == srv_name or tag_argo == host:
         tag_argo = f"{srv_name}优选"
 
-    cfg = load_config()
-    g_cfg = cfg.get("global", {})
-    argo_trans = (data.get('argo_transport') or g_cfg.get('default_argo_transport') or 'xhttp').strip().lower()
-    if argo_trans not in ('xhttp', 'both', 'ws'):
-        argo_trans = 'xhttp'
-    argo_xmode = (data.get('argo_xhttp_mode') or g_cfg.get('default_argo_xhttp_mode') or 'stream-up').strip().lower()
-    if argo_xmode not in ('stream-up', 'auto', 'packet-up', 'stream-one'):
-        argo_xmode = 'stream-up'
-    argo_xalpn = (data.get('argo_xhttp_alpn') or g_cfg.get('default_argo_xhttp_alpn') or 'h3').strip() or 'h3'
+    with config_lock:
+        cfg = load_config()
+        g_cfg = cfg.get("global", {})
+        argo_trans = (data.get('argo_transport') or g_cfg.get('default_argo_transport') or 'xhttp').strip().lower()
+        if argo_trans not in ('xhttp', 'both', 'ws'):
+            argo_trans = 'xhttp'
+        argo_xmode = (data.get('argo_xhttp_mode') or g_cfg.get('default_argo_xhttp_mode') or 'stream-up').strip().lower()
+        if argo_xmode not in ('stream-up', 'auto', 'packet-up', 'stream-one'):
+            argo_xmode = 'stream-up'
+        argo_xalpn = (data.get('argo_xhttp_alpn') or g_cfg.get('default_argo_xhttp_alpn') or 'h3').strip() or 'h3'
 
-    server = {
-        "id": server_id,
-        "name": srv_name,
-        "host": host,
-        "port": int(data.get('port') or 22),
-        "user": (data.get('user') or 'root').strip(),
-        "auth_type": data.get('auth_type', 'password'),
-        "password": data.get('password', ''),
-        "private_key": data.get('private_key', ''),
-        "tag_main": tag_main,
-        "tag_argo": tag_argo,
-        "port_mode": data.get('port_mode', 'auto'),
-        "port_range": data.get('port_range', '').strip(),
-        "domain": data.get('domain', '').strip(),
-        "reality_sni": data.get('reality_sni', '').strip(),
-        "argo_enabled": bool(data.get('argo_enabled', False)),
-        "argo_mode": (data.get('argo_mode') or 'fixed').strip(),
-        "argo_protocol": (data.get('argo_protocol') or 'http2').strip(),
-        "argo_domain": data.get('argo_domain', '').strip(),
-        "argo_transport": argo_trans,
-        "argo_xhttp_mode": argo_xmode,
-        "argo_xhttp_alpn": argo_xalpn,
-        "argo_token": clean_argo_token(data.get('argo_token', '')),
-        "warp_mode": (data.get('warp_mode') or '').strip(),
-        "snell_mode": (data.get('snell_mode') or '').strip(),
-        "status": "idle",
-        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    }
+        server = {
+            "id": server_id,
+            "name": srv_name,
+            "host": host,
+            "port": int(data.get('port') or 22),
+            "user": (data.get('user') or 'root').strip(),
+            "auth_type": data.get('auth_type', 'password'),
+            "password": data.get('password', ''),
+            "private_key": data.get('private_key', ''),
+            "tag_main": tag_main,
+            "tag_argo": tag_argo,
+            "port_mode": data.get('port_mode', 'auto'),
+            "port_range": data.get('port_range', '').strip(),
+            "domain": data.get('domain', '').strip(),
+            "reality_sni": data.get('reality_sni', '').strip(),
+            "argo_enabled": bool(data.get('argo_enabled', False)),
+            "argo_mode": (data.get('argo_mode') or 'fixed').strip(),
+            "argo_protocol": (data.get('argo_protocol') or 'http2').strip(),
+            "argo_domain": data.get('argo_domain', '').strip(),
+            "argo_transport": argo_trans,
+            "argo_xhttp_mode": argo_xmode,
+            "argo_xhttp_alpn": argo_xalpn,
+            "argo_token": clean_argo_token(data.get('argo_token', '')),
+            "warp_mode": (data.get('warp_mode') or '').strip(),
+            "snell_mode": (data.get('snell_mode') or '').strip(),
+            "status": "idle",
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        }
 
-    cfg["servers"].append(server)
-    save_config(cfg)
-    return jsonify({"success": True, "data": server})
+        cfg["servers"].append(server)
+        save_config_unlocked(cfg)
+        safe_srv = sanitize_server_for_client(server)
+    return jsonify({"success": True, "data": safe_srv})
 
 @app.route('/api/server/update/<server_id>', methods=['POST'])
 def update_server(server_id):
     data = request.get_json() or {}
-    cfg = load_config()
-    server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
-    if not server:
-        return jsonify({"success": False, "message": "服务器不存在"}), 404
+    with config_lock:
+        cfg = load_config()
+        server = next((s for s in cfg.get("servers", []) if str(s.get("id")) == str(server_id)), None)
+        if not server:
+            return jsonify({"success": False, "message": "服务器不存在"}), 404
 
-    updatable_fields = [
-        'name', 'host', 'port', 'user', 'auth_type', 'password', 'private_key',
-        'tag_main', 'tag_argo', 'port_mode', 'port_range', 'domain', 'reality_sni',
-        'argo_enabled', 'argo_mode', 'argo_protocol', 'argo_domain', 'argo_transport',
-        'argo_xhttp_mode', 'argo_xhttp_alpn', 'argo_token',
-        'warp_mode', 'snell_mode'
-    ]
-    for field in updatable_fields:
-        if field in data:
-            if field == 'port':
-                server[field] = int(data[field] or 22)
-            elif field == 'argo_enabled':
-                server[field] = bool(data[field])
-            elif field == 'argo_transport':
-                at = str(data[field] or 'xhttp').strip().lower()
-                server['argo_transport'] = at if at in ('xhttp', 'both', 'ws') else 'xhttp'
-            elif field == 'argo_xhttp_mode':
-                xm = str(data[field] or 'stream-up').strip().lower()
-                server['argo_xhttp_mode'] = xm if xm in ('stream-up', 'auto', 'packet-up', 'stream-one') else 'stream-up'
-            elif field == 'argo_xhttp_alpn':
-                server['argo_xhttp_alpn'] = str(data[field] or 'h3').strip() or 'h3'
-            elif field == 'argo_token':
-                server[field] = clean_argo_token(data[field])
-            elif field == 'name':
-                server['name'] = str(data['name']).strip() or server.get('host', '')
-            elif field == 'tag_main':
-                val = str(data['tag_main']).strip()
-                s_name = server.get('name', server.get('host'))
-                if not val or val == s_name:
-                    val = f"{s_name}本机"
-                server['tag_main'] = val
-            elif field == 'tag_argo':
-                val = str(data['tag_argo']).strip()
-                s_name = server.get('name', server.get('host'))
-                if not val or val.endswith('-Argo') or val == s_name:
-                    val = f"{s_name}优选"
-                server['tag_argo'] = val
-            else:
-                server[field] = data[field]
+        updatable_fields = [
+            'name', 'host', 'port', 'user', 'auth_type', 'password', 'private_key',
+            'tag_main', 'tag_argo', 'port_mode', 'port_range', 'domain', 'reality_sni',
+            'argo_enabled', 'argo_mode', 'argo_protocol', 'argo_domain', 'argo_transport',
+            'argo_xhttp_mode', 'argo_xhttp_alpn', 'argo_token',
+            'warp_mode', 'snell_mode'
+        ]
+        for field in updatable_fields:
+            if field in data:
+                if field in ('password', 'private_key', 'argo_token'):
+                    raw_val = data[field]
+                    cleaned = clean_argo_token(raw_val) if field == 'argo_token' else str(raw_val or '')
+                    if data.get(f'clear_{field}'):
+                        server[field] = ''
+                    elif cleaned:
+                        server[field] = cleaned
+                elif field == 'port':
+                    server[field] = int(data[field] or 22)
+                elif field == 'argo_enabled':
+                    server[field] = bool(data[field])
+                elif field == 'argo_transport':
+                    at = str(data[field] or 'xhttp').strip().lower()
+                    server['argo_transport'] = at if at in ('xhttp', 'both', 'ws') else 'xhttp'
+                elif field == 'argo_xhttp_mode':
+                    xm = str(data[field] or 'stream-up').strip().lower()
+                    server['argo_xhttp_mode'] = xm if xm in ('stream-up', 'auto', 'packet-up', 'stream-one') else 'stream-up'
+                elif field == 'argo_xhttp_alpn':
+                    server['argo_xhttp_alpn'] = str(data[field] or 'h3').strip() or 'h3'
+                elif field == 'name':
+                    server['name'] = str(data['name']).strip() or server.get('host', '')
+                elif field == 'tag_main':
+                    val = str(data['tag_main']).strip()
+                    s_name = server.get('name', server.get('host'))
+                    if not val or val == s_name:
+                        val = f"{s_name}本机"
+                    server['tag_main'] = val
+                elif field == 'tag_argo':
+                    val = str(data['tag_argo']).strip()
+                    s_name = server.get('name', server.get('host'))
+                    if not val or val.endswith('-Argo') or val == s_name:
+                        val = f"{s_name}优选"
+                    server['tag_argo'] = val
+                else:
+                    server[field] = data[field]
 
-    s_name = server.get('name', server.get('host'))
-    if not server.get('tag_main') or server.get('tag_main') == s_name:
-        server['tag_main'] = f"{s_name}本机"
-    if not server.get('tag_argo') or server.get('tag_argo', '').endswith('-Argo') or server.get('tag_argo') == s_name:
-        server['tag_argo'] = f"{s_name}优选"
+        s_name = server.get('name', server.get('host'))
+        if not server.get('tag_main') or server.get('tag_main') == s_name:
+            server['tag_main'] = f"{s_name}本机"
+        if not server.get('tag_argo') or server.get('tag_argo', '').endswith('-Argo') or server.get('tag_argo') == s_name:
+            server['tag_argo'] = f"{s_name}优选"
 
-    save_config(cfg)
-    return jsonify({"success": True, "data": server})
+        save_config_unlocked(cfg)
+        safe_srv = sanitize_server_for_client(server)
+    return jsonify({"success": True, "data": safe_srv})
 
 @app.route('/api/server/delete/<server_id>', methods=['POST'])
 def delete_server(server_id):
-    cfg = load_config()
-    orig_len = len(cfg.get("servers", []))
-    cfg["servers"] = [s for s in cfg.get("servers", []) if str(s.get("id")) != str(server_id)]
-    if len(cfg["servers"]) == orig_len:
-        return jsonify({"success": False, "message": "未找到要删除的服务器"}), 404
-    save_config(cfg)
+    with config_lock:
+        cfg = load_config()
+        orig_len = len(cfg.get("servers", []))
+        cfg["servers"] = [s for s in cfg.get("servers", []) if str(s.get("id")) != str(server_id)]
+        if len(cfg["servers"]) == orig_len:
+            return jsonify({"success": False, "message": "未找到要删除的服务器"}), 404
+        save_config_unlocked(cfg)
+    with AUTO_STATUS_LOCK:
+        AUTO_STATUS.pop(str(server_id), None)
     return jsonify({"success": True})
 
 @app.route('/api/server/batch_delete', methods=['POST'])
@@ -2801,12 +3486,16 @@ def cn_check(server_id):
     if not server:
         return jsonify({"success": False, "message": "服务器不存在"}), 404
     sname = server.get("name") or server.get("host")
+    use_fwd = _has_forward_cn_probe(cfg)
+    mode_desc = f"国内探针({cfg.get('global', {}).get('cn_probe_host')})正向探测" if use_fwd else "免探针机·VPS反向探测国内三网TCP/ICMP"
     task_id = create_task("cn_check", server_id, f"国内探活: {sname}")
-    append_task_log(task_id, f"从国内探针发起到 [{sname}] {server.get('host')}:{server.get('port', 22)} 的探测...", step="发起探测", progress=20)
+    t_info = _extract_server_probe_target(server, cfg=cfg)
+    ports_preview = (t_info.get("proxy_tcp_ports") or []) + [t_info.get("ssh_port")]
+    append_task_log(task_id, f"[{mode_desc}] 目标: [{sname}] {server.get('host')} (候选端口: {ports_preview})...", step="发起探测", progress=20)
 
     def worker():
         try:
-            r = cn_probe_one(server)
+            r = cn_probe_one(server, cfg=cfg)
             with config_lock:
                 cur = load_config()
                 for x in cur.get("servers", []):
@@ -2814,11 +3503,17 @@ def cn_check(server_id):
                         x["cn_status"] = r
                         break
                 save_config_unlocked(cur)
-            if r.get("reachable"):
-                append_task_log(task_id, f"[OK] 国内可达（{r.get('method')}）TCP{ r.get('tcp_ms') or '-'}ms / ICMP{ r.get('ping_ms') or '-'}ms", step="完成", progress=100)
+            _auto_update(str(server_id), "cn_status", r)
+            threading.Thread(target=sync_health_to_sub_panel, daemon=True).start()
+            if r.get("proxy_port_blocked"):
+                append_task_log(task_id, f"[WARN] 主机 SSH/ICMP 可达，但代理端口 {t_info.get('proxy_tcp_ports')} 国内不通（疑似端口被封或服务未监听）", step="完成", progress=100)
+                finish_task(task_id, success=True)
+            elif r.get("reachable"):
+                p_lbl = f":{r.get('tcp_port')}" if r.get("tcp_port") else ""
+                append_task_log(task_id, f"[OK] 国内可达（{r.get('method')}）TCP{p_lbl}={r.get('tcp_ms') if r.get('tcp_ms') is not None else '-'}ms / ICMP={r.get('ping_ms') if r.get('ping_ms') is not None else '-'}ms", step="完成", progress=100)
                 finish_task(task_id, success=True)
             else:
-                append_task_log(task_id, f"[ERR] 无响应：TCP{ r.get('ports_tried')} 与 ICMP 全部失败（{r.get('err')}）", step="完成", progress=100)
+                append_task_log(task_id, f"[ERR] 国内不可达：尝试端口 {r.get('ports_tried')} 与 ICMP/UDP 全部失败（{r.get('err')}）", step="完成", progress=100)
                 finish_task(task_id, success=False, error=r.get("err") or "unreachable")
         except Exception as e:
             append_task_log(task_id, f"[ERR] 探测失败: {e}", step="异常", progress=100)
@@ -2838,59 +3533,96 @@ def cn_check_all():
     if not servers:
         return jsonify({"success": False, "message": "当前没有选定任何 VPS"}), 400
     scope = f"选中 {len(servers)} 台" if req_sids else f"全部 {len(servers)} 台"
+    use_fwd = _has_forward_cn_probe(cfg)
+    mode_desc = f"国内探针({cfg.get('global', {}).get('cn_probe_host')})分片正向探测" if use_fwd else "免探针机·并发反向探测国内三网TCP/ICMP"
     task_id = create_task("cn_check_all", "", f"国内探活: {scope}")
-    append_task_log(task_id, f"开始批量国内探活（{scope}）...", step="发起探测", progress=5)
+    append_task_log(task_id, f"开始批量国内探活（{scope}｜模式: {mode_desc}）...", step="发起探测", progress=5)
+
+    def _log_and_count(srv, rec, pct):
+        name = srv.get("name") or srv.get("host")
+        if rec.get("proxy_port_blocked"):
+            append_task_log(task_id, f"[WARN] {name} 主机可达但代理端口不通 (疑似代理端口被封)", progress=pct)
+            return "bad"
+        if rec.get("reachable"):
+            lat = f"TCP:{rec.get('tcp_port') or ''} {rec['tcp_ms']}ms" if rec.get("tcp_ms") is not None else (
+                f"ICMP {rec['ping_ms']}ms" if rec.get("ping_ms") is not None else "UDP在线"
+            )
+            append_task_log(task_id, f"[OK] {name} 国内可达 ({rec.get('method')} | {lat})", progress=pct)
+            return "ok"
+        append_task_log(task_id, f"[WARN] {name} 国内不可达 ({rec.get('err') or 'Timeout'})", progress=pct)
+        return "bad"
 
     def worker():
         ok = bad = fail = 0
-        now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        # 批量分片一次 SSH 探活（每片最多 15 台），大幅提速
-        chunk_size = 15
         done_cnt = 0
-        for start in range(0, len(servers), chunk_size):
-            batch = servers[start:start + chunk_size]
-            targets = [{"host": s.get("host"), "port": s.get("port", 22)} for s in batch]
-            try:
-                batch_res = cn_probe_run(targets)
-                res_map = {(r.get("host"), int(r.get("port") or 22)): r for r in batch_res}
-                updates = {}
-                for srv in batch:
+        if use_fwd:
+            chunk_size = 15
+            for start in range(0, len(servers), chunk_size):
+                batch = servers[start:start + chunk_size]
+                targets = [_extract_server_probe_target(s, cfg=cfg) for s in batch]
+                try:
+                    batch_res = cn_probe_run(targets)
+                    res_by_id = {str(r.get("id") or ""): r for r in batch_res}
+                    updates = {}
+                    for idx, srv in enumerate(batch):
+                        done_cnt += 1
+                        pct = int(done_cnt / len(servers) * 95)
+                        sid = str(srv.get("id") or "")
+                        name = srv.get("name") or srv.get("host")
+                        r = res_by_id.get(sid) or (batch_res[idx] if idx < len(batch_res) else None)
+                        if not r:
+                            fail += 1
+                            append_task_log(task_id, f"[ERR] {name} 探针未返回结果", progress=pct)
+                            continue
+                        rec = _cn_record(r, probe_mode="forward")
+                        updates[sid] = rec
+                        _auto_update(sid, "cn_status", rec)
+                        verdict = _log_and_count(srv, rec, pct)
+                        if verdict == "ok":
+                            ok += 1
+                        else:
+                            bad += 1
+                    if updates:
+                        with config_lock:
+                            cur = load_config()
+                            for x in cur.get("servers", []):
+                                xid = str(x.get("id") or "")
+                                if xid in updates:
+                                    x["cn_status"] = updates[xid]
+                            save_config_unlocked(cur)
+                except Exception as e:
+                    fail += len(batch)
+                    done_cnt += len(batch)
+                    append_task_log(task_id, f"[ERR] 国内探针批次执行异常: {e}", progress=int(done_cnt / len(servers) * 95))
+        else:
+            from concurrent.futures import ThreadPoolExecutor as _TPE
+            updates = {}
+            def _rev_one(srv):
+                return srv, cn_reverse_probe_one(srv, cfg=cfg)
+            with _TPE(max_workers=min(8, len(servers))) as ex:
+                for srv, rec in ex.map(_rev_one, servers):
                     done_cnt += 1
-                    name = srv.get("name") or srv.get("host")
-                    key = (srv.get("host"), int(srv.get("port") or 22))
-                    r = res_map.get(key)
-                    if not r:
-                        fail += 1
-                        append_task_log(task_id, f"[ERR] {name} 探针未返回结果", progress=int(done_cnt / len(servers) * 95))
-                        continue
-                    rec = {
-                        "tcp_ok": bool(r.get("tcp_ok")),
-                        "tcp_ms": r.get("ms"),
-                        "ping_ms": r.get("ping_ms"),
-                        "err": r.get("err", ""),
-                        "checked_at": now_ts,
-                    }
-                    updates[str(srv.get("id"))] = rec
-                    if rec["tcp_ok"]:
+                    pct = int(done_cnt / len(servers) * 95)
+                    sid = str(srv.get("id") or "")
+                    updates[sid] = rec
+                    _auto_update(sid, "cn_status", rec)
+                    verdict = _log_and_count(srv, rec, pct)
+                    if verdict == "ok":
                         ok += 1
-                        append_task_log(task_id, f"[OK] {name} 可达 {rec['tcp_ms']}ms", progress=int(done_cnt / len(servers) * 95))
                     else:
                         bad += 1
-                        append_task_log(task_id, f"[WARN] {name} 国内不可达 ({rec['err']})", progress=int(done_cnt / len(servers) * 95))
-                if updates:
-                    with config_lock:
-                        cur = load_config()
-                        for x in cur.get("servers", []):
-                            if str(x.get("id")) in updates:
-                                x["cn_status"] = updates[str(x.get("id"))]
-                        save_config_unlocked(cur)
-            except Exception as e:
-                fail += len(batch)
-                done_cnt += len(batch)
-                append_task_log(task_id, f"[ERR] 探针批次执行异常: {e}", progress=int(done_cnt / len(servers) * 95))
+            if updates:
+                with config_lock:
+                    cur = load_config()
+                    for x in cur.get("servers", []):
+                        xid = str(x.get("id") or "")
+                        if xid in updates:
+                            x["cn_status"] = updates[xid]
+                    save_config_unlocked(cur)
+
         # 后台联动同步健康状态至订阅管理面板
         threading.Thread(target=sync_health_to_sub_panel, daemon=True).start()
-        append_task_log(task_id, f"完成：可达 {ok} 台 / 不可达 {bad} 台 / 异常 {fail} 台", step="完成", progress=100)
+        append_task_log(task_id, f"完成：可达 {ok} 台 / 不可达或端口异常 {bad} 台 / 探针异常 {fail} 台", step="完成", progress=100)
         finish_task(task_id, success=True)
 
     threading.Thread(target=worker, daemon=True).start()
@@ -3444,6 +4176,10 @@ def test_ssh_connectivity(host, port=22, user="root", pwd="", key="", timeout=7)
     finally:
         runner.close()
 
+PENDING_BATCH = {}
+PENDING_BATCH_LOCK = threading.RLock()
+
+
 @app.route('/api/batch_test_connection', methods=['POST'])
 def batch_test_connection():
     data = request.get_json() or {}
@@ -3470,12 +4206,12 @@ def batch_test_connection():
             pwd=item["password"],
             timeout=7
         )
+        # 不回传密码：凭据留在服务端一次性批次缓存里
         return {
             "name": item["name"],
             "host": item["host"],
             "port": item["port"],
             "user": item["user"],
-            "password": item["password"],
             "success": res["success"],
             "latency": res.get("latency", 0),
             "os_info": res.get("os_info", ""),
@@ -3485,12 +4221,24 @@ def batch_test_connection():
     with ThreadPoolExecutor(max_workers=min(12, len(parsed_items))) as executor:
         results = list(executor.map(worker, parsed_items))
 
+    import secrets as _secrets
+    batch_token = _secrets.token_urlsafe(18)
+    now_ts = time.time()
+    with PENDING_BATCH_LOCK:
+        for k in [k for k, v in PENDING_BATCH.items() if now_ts - v.get("ts", 0) > 900]:
+            PENDING_BATCH.pop(k, None)
+        PENDING_BATCH[batch_token] = {
+            "ts": now_ts,
+            "items": {f'{it["host"]}:{int(it["port"])}': it for it in parsed_items},
+        }
+
     success_count = sum(1 for r in results if r["success"])
     fail_count = len(results) - success_count
 
     return jsonify({
         "success": True,
         "results": results,
+        "batch_token": batch_token,
         "total": len(results),
         "success_count": success_count,
         "fail_count": fail_count
@@ -3502,6 +4250,13 @@ def batch_import():
     items = data.get("items")
     text = data.get("text", "")
     name_prefix = data.get("name_prefix", "").strip()
+    batch_token = (data.get("batch_token") or "").strip()
+    pending = None
+    if batch_token:
+        with PENDING_BATCH_LOCK:
+            rec = PENDING_BATCH.get(batch_token)
+            if rec and time.time() - rec.get("ts", 0) <= 900:
+                pending = rec.get("items") or {}
 
     to_import = []
     if isinstance(items, list) and items:
@@ -3518,58 +4273,66 @@ def batch_import():
     if not to_import:
         return jsonify({"success": False, "message": "未能识别出有效的 VPS 主机条目"}), 400
 
-    cfg = load_config()
-    existing_hosts = {(s.get("host"), int(s.get("port", 22))) for s in cfg.get("servers", [])}
+    with config_lock:
+        cfg = load_config()
+        existing_hosts = {(s.get("host"), int(s.get("port", 22))) for s in cfg.get("servers", [])}
 
-    imported = []
-    skipped = 0
-    for item in to_import:
-        host = item.get("host")
-        port = int(item.get("port", 22))
-        if (host, port) in existing_hosts:
-            skipped += 1
-            continue
+        imported = []
+        skipped = 0
+        for item in to_import:
+            if pending:
+                _key = f'{item.get("host")}:{int(item.get("port", 22))}'
+                _src = pending.get(_key)
+                if _src:
+                    item = dict(item)
+                    item["password"] = _src.get("password", "")
+                    item["user"] = item.get("user") or _src.get("user", "root")
+            host = item.get("host")
+            port = int(item.get("port", 22))
+            if (host, port) in existing_hosts:
+                skipped += 1
+                continue
 
-        server_id = str(uuid.uuid4())
-        alias = item.get("name") or f"VPS-{host.split('.')[-1] if '.' in host else host[:6]}"
-        new_server = {
-            "id": server_id,
-            "name": alias,
-            "host": host,
-            "port": port,
-            "user": item.get("user", "root"),
-            "auth_type": "password",
-            "password": item.get("password", ""),
-            "private_key": "",
-            "tag_main": f"{alias}本机",
-            "tag_argo": f"{alias}优选",
-            "port_mode": "auto",
-            "port_range": "",
-            "domain": "",
-            "reality_sni": "",
-            "argo_enabled": False,
-            "argo_mode": "fixed",
-            "argo_protocol": cfg.get("global", {}).get("default_argo_protocol", "http2"),
-            "argo_domain": "",
-            "argo_transport": cfg.get("global", {}).get("default_argo_transport", "xhttp"),
-            "argo_xhttp_mode": cfg.get("global", {}).get("default_argo_xhttp_mode", "stream-up"),
-            "argo_xhttp_alpn": cfg.get("global", {}).get("default_argo_xhttp_alpn", "h3"),
-            "argo_token": "",
-            "status": "online" if item.get("success") else "idle",
-            "latency": item.get("latency", 0),
-            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        }
-        if item.get("os_info"):
-            new_server["last_check_result"] = {
-                "os": item["os_info"],
-                "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            server_id = str(uuid.uuid4())
+            alias = item.get("name") or f"VPS-{host.split('.')[-1] if '.' in host else host[:6]}"
+            new_server = {
+                "id": server_id,
+                "name": alias,
+                "host": host,
+                "port": port,
+                "user": item.get("user", "root"),
+                "auth_type": "password",
+                "password": item.get("password", ""),
+                "private_key": "",
+                "tag_main": f"{alias}本机",
+                "tag_argo": f"{alias}优选",
+                "port_mode": "auto",
+                "port_range": "",
+                "domain": "",
+                "reality_sni": "",
+                "argo_enabled": False,
+                "argo_mode": "fixed",
+                "argo_protocol": cfg.get("global", {}).get("default_argo_protocol", "http2"),
+                "argo_domain": "",
+                "argo_transport": cfg.get("global", {}).get("default_argo_transport", "xhttp"),
+                "argo_xhttp_mode": cfg.get("global", {}).get("default_argo_xhttp_mode", "stream-up"),
+                "argo_xhttp_alpn": cfg.get("global", {}).get("default_argo_xhttp_alpn", "h3"),
+                "argo_token": "",
+                "status": "online" if item.get("success") else "idle",
+                "latency": item.get("latency", 0),
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             }
+            if item.get("os_info"):
+                new_server["last_check_result"] = {
+                    "os": item["os_info"],
+                    "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                }
 
-        cfg["servers"].append(new_server)
-        existing_hosts.add((host, port))
-        imported.append(new_server)
+            cfg["servers"].append(new_server)
+            existing_hosts.add((host, port))
+            imported.append(sanitize_server_for_client(new_server))
 
-    save_config(cfg)
+        save_config_unlocked(cfg)
     msg = f"成功导入 {len(imported)} 台 VPS！"
     if skipped > 0:
         msg += f" (已跳过 {skipped} 台重复主机)"
@@ -3578,11 +4341,22 @@ def batch_import():
 @app.route('/api/export', methods=['GET'])
 def export_config():
     cfg = load_config()
-    content = json.dumps(cfg, ensure_ascii=False, indent=2)
+    include_secrets = request.args.get('include_secrets') == '1'
+    app.logger.warning("[audit] config export include_secrets=%s ip=%s", include_secrets, get_client_ip())
+    if include_secrets:
+        content = json.dumps(cfg, ensure_ascii=False, indent=2)
+        fname = "vps_cluster_config.json"
+    else:
+        safe = {
+            "global": sanitize_global_for_client(cfg.get("global", {})),
+            "servers": [sanitize_server_for_client(s) for s in cfg.get("servers", [])],
+        }
+        content = json.dumps(safe, ensure_ascii=False, indent=2)
+        fname = "vps_cluster_config.redacted.json"
     return Response(
         content,
         mimetype="application/json",
-        headers={"Content-disposition": "attachment; filename=vps_cluster_config.json"}
+        headers={"Content-Disposition": f"attachment; filename={fname}"}
     )
 
 @app.route('/api/import', methods=['POST'])
@@ -3755,10 +4529,9 @@ case "$ARCH" in x86_64) A="amd64" ;; aarch64|arm64) A="arm64" ;; armv7*) A="arm"
 CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${A}"
 TMP_CF="/tmp/cf_${A}_$(date +%s)"
 
-curl -fsSL --connect-timeout 8 -m 60 "https://ghproxy.net/$CF_URL" -o "$TMP_CF" 2>/dev/null || \
-curl -fsSL --connect-timeout 8 -m 60 "https://hub.gitmirror.com/$CF_URL" -o "$TMP_CF" 2>/dev/null || \
 curl -fsSL --connect-timeout 8 -m 60 "$CF_URL" -o "$TMP_CF" 2>/dev/null || \
-wget -q -T 30 -O "$TMP_CF" "$CF_URL" || true
+wget -q -T 30 -O "$TMP_CF" "$CF_URL" 2>/dev/null || \
+curl -fsSL --connect-timeout 8 -m 60 "https://ghproxy.net/$CF_URL" -o "$TMP_CF" 2>/dev/null || true
 
 if [ -s "$TMP_CF" ]; then
   chmod +x "$TMP_CF"
@@ -3788,10 +4561,10 @@ fi
                         p_url = (g_cfg.get("push_url") or "").strip()
                         p_tok = (g_cfg.get("push_token") or "").strip()
                         env_prefix = (
-                            f'AUTO_INSTALL=1 PUSH_URL="{p_url}" PUSH_TOKEN="{p_tok}" '
-                            f'PUSH_TAG_MAIN="{tag_m}" PUSH_TAG_ARGO="{tag_a}" '
-                            f'PUSH_PROBE_ID="{meta["probe_id"]}" PUSH_QUOTA_GB="{meta["quota_gb"]}" '
-                            f'PUSH_EXPIRE="{meta["expire"]}" PUSH_VPS_ID="{meta["vps_id"]}" PUSH_VPS_HOST="{meta["vps_host"]}" '
+                            f"AUTO_INSTALL=1 PUSH_URL={shlex.quote(p_url)} PUSH_TOKEN={shlex.quote(p_tok)} "
+                            f"PUSH_TAG_MAIN={shlex.quote(tag_m)} PUSH_TAG_ARGO={shlex.quote(tag_a)} "
+                            f"PUSH_PROBE_ID={shlex.quote(str(meta['probe_id']))} PUSH_QUOTA_GB={shlex.quote(str(meta['quota_gb']))} "
+                            f"PUSH_EXPIRE={shlex.quote(str(meta['expire']))} PUSH_VPS_ID={shlex.quote(str(meta['vps_id']))} PUSH_VPS_HOST={shlex.quote(str(meta['vps_host']))} "
                         )
                         cmd = f'''
 if [ -x /usr/local/bin/sb ]; then
@@ -3846,14 +4619,14 @@ fi
                     elif action == "update_script":
                         script_url = cfg.get("global", {}).get("install_script_url", "https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh")
                         ts = int(time.time())
+                        q_url = shlex.quote(script_url)
                         cmd = f'''
-URL="{script_url}"
+URL={q_url}
 TMP_SH="/tmp/sb_refresh_$(date +%s).sh"
 curl -fsSL --connect-timeout 8 -m 30 "${{URL}}?t={ts}" -o "$TMP_SH" 2>/dev/null || \\
-curl -fsSL --connect-timeout 8 -m 30 "https://ghproxy.net/$URL" -o "$TMP_SH" 2>/dev/null || \\
-curl -fsSL --connect-timeout 8 -m 30 "https://hub.gitmirror.com/$URL" -o "$TMP_SH" 2>/dev/null || \\
 curl -fsSL --connect-timeout 8 -m 30 "$URL" -o "$TMP_SH" 2>/dev/null || \\
-wget -q -T 20 -O "$TMP_SH" "$URL" || true
+wget -q -T 20 -O "$TMP_SH" "$URL" 2>/dev/null || \\
+curl -fsSL --connect-timeout 8 -m 30 "https://fastly.jsdelivr.net/gh/kzhx666/sb-install-plus@main/install.sh" -o "$TMP_SH" 2>/dev/null || true
 if [ -s "$TMP_SH" ] && grep -q "Sing-box" "$TMP_SH" 2>/dev/null; then
   /bin/bash "$TMP_SH" --refresh-sb 2>&1
   rm -f "$TMP_SH"
@@ -4269,19 +5042,24 @@ def api_warp_uninstall():
             try:
                 with config_lock:
                     cur = load_config()
+                    updated_sz = None
                     for x in cur.get("servers", []):
                         if str(x.get("id")) == str(srv_id):
                             z = x.get("sz_status")
                             if z and isinstance(z, dict):
                                 z.pop("warp", None)
+                                z["checked_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                                 if z.get("probe_mode") == "split":
                                     z["probe_mode"] = "native"
                                     if z.get("native"):
                                         nz = z["native"]
                                         for k in ("verdict","level","hits","exit_ip"):
                                             if k in nz: z[k] = nz[k]
+                                updated_sz = dict(z)
                             break
                     save_config_unlocked(cur)
+                if updated_sz is not None:
+                    _auto_update(str(srv_id), "sz_status", updated_sz)
             except Exception:
                 pass
         threading.Thread(target=_clear_card, daemon=True).start()
@@ -4324,7 +5102,7 @@ def api_sendzhong_check():
 
     # 送中判定统一走 IPv4：Google 的地区判定以 IPv4 出口为准，且节点出站多为 IPv4；
     # 用 redirect_url 不跟随跳转（跟随会丢失 hkredirect 特征），四判据交叉验证避免漏判/错判。
-    probe = 'echo IyEvdXNyL2Jpbi9lbnYgYmFzaAojIOmAgeS4reWPjOWHuuWPo+aOoua1i++8muacrOacuuWOn+eUnyArIFdBUlDvvIjoo4XkuobliIbmtYHmiY3mtYt3YXJw77yJCiMg6L6T5Ye6OiBOQVRJVkV8aXB8Z3xnbXxuYnx5ICDlkowgIFdBUlB8aXB8Z3xnbXxuYnx5ClAoKXsKICBUPSIkMSI7IHNoaWZ0CiAgSVA9JCgiJEAiIC1tIDEwIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCkKICBHPSQoIiRAIiAtbSAxMiAtbyAvZGV2L251bGwgLXcgJyV7cmVkaXJlY3RfdXJsfScgaHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgR009JCgiJEAiIC1tIDEyIC1BICdNb3ppbGxhLzUuMCAoaVBob25lOyBDUFUgaVBob25lIE9TIDE4XzAgbGlrZSBNYWMgT1MgWCkgQXBwbGVXZWJLaXQvNjA1LjEuMTUnIC1vIC9kZXYvbnVsbCAtdyAnJXtyZWRpcmVjdF91cmx9JyBodHRwczovL3d3dy5nb29nbGUuY29tLyAyPi9kZXYvbnVsbCkKICBOQj0kKCIkQCIgLUwgLW0gMTUgLW8gL2Rldi9udWxsIC13ICcle3VybF9lZmZlY3RpdmV9JyBodHRwczovL25vdGVib29rbG0uZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgWT0kKCIkQCIgLUwgLW0gMTUgJ2h0dHBzOi8vd3d3LnlvdXR1YmUuY29tL3JlZD9obD1lbicgMj4vZGV2L251bGwgfCBncmVwIC1pbyAnbm90IGF2YWlsYWJsZSBpbiB5b3VyIGNvdW50cnknIHwgaGVhZCAtMSkKICBlY2hvICIke1R9fCR7SVB9fCR7R318JHtHTX18JHtOQn18JHtZfSIKfQpQIE5BVElWRSBjdXJsIC00IC1zCmlmIGlwIGxpbmsgc2hvdyB3YXJwID4vZGV2L251bGwgMj4mMSAmJiBncmVwIC1xICcidGFnIjogIndhcnAtb3V0IicgL2V0Yy9zaW5nLWJveC9jb25maWcuanNvbiAyPi9kZXYvbnVsbDsgdGhlbgogIFAgV0FSUCBjdXJsIC00IC1zIC0taW50ZXJmYWNlIHdhcnAKZmkK | base64 -d | bash'
+    probe = 'echo IyEvdXNyL2Jpbi9lbnYgYmFzaAojIOmAgeS4reWPjOWHuuWPo+aOoua1i++8muacrOacuuWOn+eUnyArIFdBUlDvvIjlhoXmoLjnvZHljaEgLyBzaW5nLWJveCB3aXJlZ3VhcmQg5Ye656uZIC8g5Y6f55Sf5bey6LWwIFdBUlDvvIkKIyDovpPlh7o6CiMgICBOQVRJVkV8aXB8Z3xnbXxuYnx5CiMgICBXQVJQU1RBVEV8a2luZHxkZXRhaWwgICAgICAgICAga2luZDogbmF0aXZlX3dhcnAgfCBrZXJuZWxfb2sgfCBrZXJuZWxfb2ZmIHwgc2luZ2JveCB8IGFic2VudCB8IC4uLgojICAgV0FSUHxpcHxnfGdtfG5ifHkgICAgICAgICAgICAgIO+8iOiDveaOoua1i+WIsCBXQVJQIOWHuuWPo+aXtui+k+WHuu+8iQojICAgV0FSUElQfGlwCiMgICBOQVRJVkVXQVJQfG9ufG9mZgpleHBvcnQgUEFUSD0vdXNyL2xvY2FsL3NiaW46L3Vzci9sb2NhbC9iaW46L3Vzci9zYmluOi91c3IvYmluOi9zYmluOi9iaW4KClAoKXsKICBUPSIkMSI7IHNoaWZ0CiAgSVA9JCgiJEAiIC1tIDEwIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCkKICBHPSQoIiRAIiAtbSAxMiAtbyAvZGV2L251bGwgLXcgJyV7cmVkaXJlY3RfdXJsfScgaHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgR009JCgiJEAiIC1tIDEyIC1BICdNb3ppbGxhLzUuMCAoaVBob25lOyBDUFUgaVBob25lIE9TIDE4XzAgbGlrZSBNYWMgT1MgWCkgQXBwbGVXZWJLaXQvNjA1LjEuMTUnIC1vIC9kZXYvbnVsbCAtdyAnJXtyZWRpcmVjdF91cmx9JyBodHRwczovL3d3dy5nb29nbGUuY29tLyAyPi9kZXYvbnVsbCkKICBOQj0kKCIkQCIgLUwgLW0gMTUgLW8gL2Rldi9udWxsIC13ICcle3VybF9lZmZlY3RpdmV9JyBodHRwczovL25vdGVib29rbG0uZ29vZ2xlLmNvbS8gMj4vZGV2L251bGwpCiAgWT0kKCIkQCIgLUwgLW0gMTUgJ2h0dHBzOi8vd3d3LnlvdXR1YmUuY29tL3JlZD9obD1lbicgMj4vZGV2L251bGwgfCBncmVwIC1pbyAnbm90IGF2YWlsYWJsZSBpbiB5b3VyIGNvdW50cnknIHwgaGVhZCAtMSkKICBlY2hvICIke1R9fCR7SVB9fCR7R318JHtHTX18JHtOQn18JHtZfSIKfQoKIyDnlKggY2xvdWRmbGFyZSB0cmFjZSDliKTmlq3mn5DmnaHlh7rlj6PmmK/lkKbnnJ/nmoTnu4/ov4cgV0FSUO+8iOadg+WogeWIpOaNru+8jOavlOWvueavlCBJUCDlj6/pnaDvvIkKdHJhY2Vfd2FycCgpewogICIkQCIgLW0gMTAgaHR0cHM6Ly93d3cuY2xvdWRmbGFyZS5jb20vY2RuLWNnaS90cmFjZSAyPi9kZXYvbnVsbCB8IHNlZCAtbiAncy9ed2FycD0vL3AnIHwgaGVhZCAtMQp9CgpQIE5BVElWRSBjdXJsIC00IC1zCgpOQVRfV0FSUD0kKHRyYWNlX3dhcnAgY3VybCAtNCAtcykKZWNobyAiTkFUSVZFV0FSUHwke05BVF9XQVJQOi11bmtub3dufXwtIgoKIyAtLS0gMS4g5Y6f55Sf5Ye65Y+j5pys6Lqr5bey5ZyoIFdBUlAg5LiK77yI5bi46KeB5LqO5pW05py6IHdnY2Yg5YWo5bGA6Lev55Sx77yJLS0tCmlmIFsgIiROQVRfV0FSUCIgPSAib24iIF07IHRoZW4KICBlY2hvICJXQVJQU1RBVEV8bmF0aXZlX3dhcnB8bmF0aXZlLWVncmVzcy1pcy13YXJwIgogIGVjaG8gIldBUlBJUHwkKGN1cmwgLTQgLXMgLW0gOCBodHRwczovL2FwaS5pcGlmeS5vcmcgMj4vZGV2L251bGwpIgogIGV4aXQgMApmaQoKIyAtLS0gMi4g5YaF5qC4572R5Y2h77yId2ctcXVpY2sgLyB3Z2Nm77yJLS0tCldJRj0iIgpmb3IgYyBpbiB3YXJwIHdnY2Ygd2djZi13YXJwIHdhcnAtb3V0OyBkbwogIFsgLWUgIi9zeXMvY2xhc3MvbmV0LyRjIiBdICYmIHsgV0lGPSIkYyI7IGJyZWFrOyB9CmRvbmUKaWYgWyAteiAiJFdJRiIgXSAmJiBjb21tYW5kIC12IGlwID4vZGV2L251bGwgMj4mMTsgdGhlbgogIFdJRj0kKGlwIC1vIGxpbmsgMj4vZGV2L251bGwgfCBhd2sgLUYnOiAnICd7cHJpbnQgJDJ9JyB8IGdyZXAgLUUgJ14od2FycHx3Z2NmKScgfCBoZWFkIC0xKQpmaQoKaWYgWyAtbiAiJFdJRiIgXTsgdGhlbgogIFdfV0FSUD0kKHRyYWNlX3dhcnAgY3VybCAtNCAtcyAtLWludGVyZmFjZSAiJFdJRiIpCiAgaWYgWyAiJFdfV0FSUCIgPSAib24iIF07IHRoZW4KICAgIGVjaG8gIldBUlBTVEFURXxrZXJuZWxfb2t8JFdJRiIKICAgIFAgV0FSUCBjdXJsIC00IC1zIC0taW50ZXJmYWNlICIkV0lGIgogIGVsc2UKICAgICMg572R5Y2h5Zyo5L2G5Ye65Y+j5rKh6LWwIFdBUlDvvIjot6/nlLEv6KGo5pyq55Sf5pWI77yJCiAgICBlY2hvICJXQVJQU1RBVEV8a2VybmVsX29mZnwkV0lGLHdhcnA9JHtXX1dBUlA6LXVua25vd259IgogIGZpCiAgZXhpdCAwCmZpCgojIC0tLSAzLiBzaW5nLWJveCDlhoXnva4gd2lyZWd1YXJkIOWHuuermSAtLS0KU0JfQ0ZHPS9ldGMvc2luZy1ib3gvY29uZmlnLmpzb24KU0JfVEFHPSIiCmlmIFsgLWYgIiRTQl9DRkciIF0gJiYgY29tbWFuZCAtdiBweXRob24zID4vZGV2L251bGwgMj4mMTsgdGhlbgogIFNCX1RBRz0kKHB5dGhvbjMgLSAiJFNCX0NGRyIgPDwnUFknIDI+L2Rldi9udWxsCmltcG9ydCBqc29uLHN5cwp0cnk6CiAgICBjPWpzb24ubG9hZChvcGVuKHN5cy5hcmd2WzFdLGVuY29kaW5nPSJ1dGYtOCIpKQpleGNlcHQgRXhjZXB0aW9uOgogICAgc3lzLmV4aXQoMCkKZm9yIG8gaW4gYy5nZXQoIm91dGJvdW5kcyIsW10pOgogICAgdD1zdHIoby5nZXQoInRhZyIsIiIpKQogICAgaWYgdCBpbiAoIndhcnAtb3V0Iiwid2FycCIsIndhcnAtb3V0Ym91bmQiKSBhbmQgby5nZXQoInR5cGUiKSBpbiAoIndpcmVndWFyZCIsImRpcmVjdCIpOgogICAgICAgIHByaW50KHQpOyBicmVhawpQWQopCmZpCgppZiBbIC1uICIkU0JfVEFHIiBdICYmIGNvbW1hbmQgLXYgc2luZy1ib3ggPi9kZXYvbnVsbCAyPiYxOyB0aGVuCiAgV0lQPSQoc2luZy1ib3ggdG9vbHMgZmV0Y2ggLS1jb25maWcgIiRTQl9DRkciIC0tb3V0Ym91bmQgIiRTQl9UQUciIGh0dHBzOi8vYXBpLmlwaWZ5Lm9yZyAyPi9kZXYvbnVsbCB8IHRyIC1kICdcclxuJykKICBpZiBbIC1uICIkV0lQIiBdOyB0aGVuCiAgICBlY2hvICJXQVJQU1RBVEV8c2luZ2JveHwkU0JfVEFHIgogICAgZWNobyAiV0FSUElQfCRXSVAiCiAgICBHPSQoc2luZy1ib3ggdG9vbHMgZmV0Y2ggLS1jb25maWcgIiRTQl9DRkciIC0tb3V0Ym91bmQgIiRTQl9UQUciIGh0dHBzOi8vd3d3Lmdvb2dsZS5jb20vIDI+L2Rldi9udWxsIHwgZ3JlcCAtaW8gJ2dvb2dsZVwuY29tXC5oa1x8Z29vZ2xlXC5jblx8Y29uc2VudFwuZ29vZ2xlXC5jb21cfHNvcnJ5JyB8IGhlYWQgLTEpCiAgICBlY2hvICJXQVJQfCRXSVB8JEd8fHwiCiAgZWxzZQogICAgZWNobyAiV0FSUFNUQVRFfHNpbmdib3hfcHJvYmVfZmFpbGVkfCRTQl9UQUciCiAgZmkKZWxpZiBbIC1uICIkU0JfVEFHIiBdOyB0aGVuCiAgZWNobyAiV0FSUFNUQVRFfHNpbmdib3hfbm9fYmluYXJ5fCRTQl9UQUciCmVsc2UKICBlY2hvICJXQVJQU1RBVEV8YWJzZW50fC0iCmZpCg== | base64 -d | bash'
 
     import re as _re
     from concurrent.futures import ThreadPoolExecutor
@@ -4343,10 +5121,15 @@ def api_sendzhong_check():
             code, out = runner.run_cmd(probe, timeout=150)
             runner.close()
             native_line = ""; warp_line = ""
+            warp_state = "absent"; warp_ip = ""
             for ln in out.splitlines():
                 ln = ln.strip()
                 if ln.startswith("NATIVE|"): native_line = ln
                 elif ln.startswith("WARP|"): warp_line = ln
+                elif ln.startswith("WARPSTATE|"):
+                    _p = ln.split("|", 2); warp_state = _p[1] if len(_p) > 1 else "absent"
+                elif ln.startswith("WARPIP|"):
+                    warp_ip = ln.split("|", 1)[1].strip()
             if not native_line:
                 append_task_log(task_id, f"  ✗ {s_name}: 检测命令无有效返回", step=f"完成 {s_name}")
                 return {"name": s_name, "success": False, "error": "无有效返回"}
@@ -4382,12 +5165,30 @@ def api_sendzhong_check():
             fmt("本机原生IP", native)
             if warp:
                 fmt("WARP出口", warp)
+            elif warp_state == "native_warp":
+                append_task_log(task_id, f"  ℹ {s_name} [WARP]: 原生出口已在 WARP 上（出口IPv4={warp_ip or 'n/a'}），以本机原生结果为准", step=f"完成 {s_name}")
+            elif warp_state in ("singbox", "kernel_ok") and warp_ip:
+                append_task_log(task_id, f"  ℹ {s_name} [WARP出口]: 出口IPv4={warp_ip}（{warp_state}，仅 IP 可测，送中判据需客户端实测）", step=f"完成 {s_name}")
+            elif warp_state == "kernel_off":
+                append_task_log(task_id, f"  ⚠ {s_name}: 检测到 WARP 网卡但出口未走 WARP（warp!=on），WARP 实际未生效", step=f"完成 {s_name}")
+            elif warp_state in ("singbox_probe_failed", "singbox_no_binary"):
+                append_task_log(task_id, f"  ⚠ {s_name}: WARP 分流已配置但探测失败（{warp_state}），请检查 WARP 出站与内核", step=f"完成 {s_name}")
             # 卡片主状态：装了分流以 warp 为准（反映用户实际访问出口），否则用原生
             main_r = warp if warp else native
             verdict, level, hits, ip = main_r["verdict"], main_r["level"], main_r["hits"], main_r["exit_ip"]
+            if warp:
+                _pm = "split"
+            elif warp_state == "native_warp":
+                _pm = "native_warp"
+            elif warp_state in ("singbox", "kernel_ok"):
+                _pm = "warp_ip_only"
+            else:
+                _pm = "native"
+            _wb = warp_state in ("singbox_probe_failed", "singbox_no_binary", "kernel_off")
             sz_status = {
                 "verdict": verdict, "level": level, "hits": hits, "total": 4,
-                "exit_ip": ip, "probe_mode": "split" if warp_f else "native",
+                "exit_ip": ip, "probe_mode": _pm,
+                "warp_state": warp_state, "warp_ip": warp_ip, "warp_broken": _wb,
                 "google_url": main_r["google_url"], "google_sent": main_r["google_sent"],
                 "iphone_sent": main_r["iphone_sent"], "notebooklm_sent": main_r["notebooklm_sent"],
                 "youtube_sent": main_r["youtube_sent"], "detail": main_r["detail"],
@@ -4403,6 +5204,7 @@ def api_sendzhong_check():
                             x["sz_status"] = sz_status
                             break
                     save_config_unlocked(cur)
+                _auto_update(str(srv_id), "sz_status", sz_status)
             except Exception as ce:
                 append_task_log(task_id, f"  (卡片状态写入失败: {ce})", step=f"完成 {s_name}")
             return {"name": s_name, "success": True, "verdict": verdict, "level": level,
@@ -4440,7 +5242,11 @@ def exec_custom_cmd():
     data = request.get_json() or {}
     cmd = (data.get("cmd") or "").strip()
     server_ids = data.get("server_ids")
-    timeout = int(data.get("timeout") or 30)
+    try:
+        timeout = int(data.get("timeout") or 30)
+    except (TypeError, ValueError):
+        timeout = 30
+    timeout = max(1, min(timeout, 300))
 
     if not cmd:
         return jsonify({"success": False, "message": "执行命令不能为空"}), 400
@@ -4455,6 +5261,8 @@ def exec_custom_cmd():
 
     if not targets:
         return jsonify({"success": False, "message": "未找到任何目标 VPS"}), 400
+
+    app.logger.warning("[audit] exec_cmd ip=%s targets=%d cmd=%r", get_client_ip(), len(targets), cmd[:200])
 
     from concurrent.futures import ThreadPoolExecutor
 
@@ -4566,19 +5374,24 @@ inspector_thread.start()
 KOMARI_CONFIG_KEY = "komari"  # global 下的子字典
 
 def get_komari_config(cfg=None):
-    """取 Komari 配置（默认内置）"""
+    """取 Komari 配置"""
     if cfg is None:
         cfg = load_config()
     g = cfg.get("global", {})
     k = g.get(KOMARI_CONFIG_KEY, {})
     return {
-        "url": (k.get("url") or "https://nz.041639.xyz/").rstrip("/"),
+        "url": (k.get("url") or "").strip().rstrip("/"),
         "api_key": k.get("api_key", ""),
     }
 
 def komari_api(method, path, payload=None, timeout=25):
     """调用 Komari API，Bearer token 鉴权。返回 (ok, data)"""
     kc = get_komari_config()
+    if not kc["url"]:
+        return False, {"error": "未配置 Komari 探针地址"}
+    parsed = urllib.parse.urlparse(kc["url"])
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, {"error": "Komari 探针地址格式非法"}
     if not kc["api_key"]:
         return False, {"error": "未配置 Komari API Key"}
     url = kc["url"] + path
@@ -4601,6 +5414,8 @@ def komari_api(method, path, payload=None, timeout=25):
 def komari_rpc(method, params=None, timeout=25):
     """调用 Komari JSON-RPC2，返回 (ok, result)"""
     kc = get_komari_config()
+    if not kc["url"] or urllib.parse.urlparse(kc["url"]).scheme not in ("http", "https"):
+        return False, {"error": "未配置合法的 Komari 探针地址"}
     if not kc["api_key"]:
         return False, {"error": "未配置 Komari API Key"}
     payload = {"jsonrpc": "2.0", "method": method, "params": params or {}, "id": 1}
@@ -4672,7 +5487,7 @@ def komari_install_agent_worker(task_id, server_id, token):
         runner.connect()
         install_cmd = (
             f"curl -fsSL -m 60 https://raw.githubusercontent.com/komari-monitor/komari-agent/main/install.sh "
-            f"| bash -s -- --endpoint {kc['url']}/ --token {token}"
+            f"| bash -s -- --endpoint {shlex.quote(kc['url'] + '/')} --token {shlex.quote(str(token))}"
         )
         append_task_log(task_id, "正在下载并安装 komari-agent...", step="安装 Agent", progress=35)
         code, out = runner.run_cmd(install_cmd, log_callback=lambda ln: append_task_log(task_id, ln), timeout=180)
@@ -4832,7 +5647,8 @@ def api_komari_add(server_id):
             if fld in data and s2:
                 s2[fld] = data[fld]
         save_config_unlocked(cfg)
-    ok2, resp2 = komari_api("POST", f"/api/admin/client/{uuid}/edit", build_komari_archive(server))
+        archive_src = dict(s2) if s2 else dict(server)
+    ok2, resp2 = komari_api("POST", f"/api/admin/client/{uuid}/edit", build_komari_archive(archive_src))
     if not ok2:
         app.logger.warning(f"Komari 档案写入失败: {resp2}")
 
