@@ -48,9 +48,9 @@ function showToast(message, type = 'info') {
 
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
-  toast.innerHTML = `
-    <span>${message}</span>
-  `;
+  const span = document.createElement('span');
+  span.textContent = String(message ?? '');
+  toast.appendChild(span);
   container.appendChild(toast);
 
   // Trigger animation
@@ -156,6 +156,14 @@ async function loadConfig() {
     showToast(`加载集群配置失败: ${err.message}`, 'error');
   }
 }
+
+function clearClientBackupsOnLogout() {
+  try {
+    localStorage.removeItem('vps_cm_servers_backup');
+    localStorage.removeItem('vps_cm_global_backup');
+  } catch (e) {}
+}
+window.clearClientBackupsOnLogout = clearClientBackupsOnLogout;
 
 function checkClientBackupBanner() {
   const banner = document.getElementById('client-backup-restore-banner');
@@ -759,13 +767,25 @@ function renderServers() {
     if (s.cn_status) {
       const c = s.cn_status;
       const reach = (c.reachable === undefined || c.reachable === null) ? !!c.tcp_ok : !!c.reachable;
-      const method = c.method || (c.tcp_ok ? 'tcp' : (c.ping_ms ? 'icmp' : 'none'));
+      const blocked = !!c.proxy_port_blocked;
+      const method = c.method || (c.tcp_ok ? 'tcp' : (c.ping_ms != null ? 'icmp' : 'none'));
       const tried = (c.ports_tried && c.ports_tried.length) ? c.ports_tried.join(',') : '-';
-      const tip = `国内探活${c.checked_at||''}｜判定${method}｜TCP${c.tcp_port ? ':' + c.tcp_port + ' ' : ''}${c.tcp_ms||'-'}ms｜ICMP${c.ping_ms||'-'}ms｜尝试端口${tried}${c.err ? '｜' + c.err : ''}`;
-      const txt = reach
-        ? (method === 'tcp' ? `TCP${c.tcp_ms||''}ms` : (method === 'icmp' ? `ICMP${c.ping_ms||''}ms` : '在线'))
-        : '无响应';
-      badges.push(`<span class="badge ${reach ? 'badge-success' : 'badge-danger'} badge-sm" title="${escapeHtml(tip)}">🇨🇳 ${txt}</span>`);
+      const modeLabel = c.probe_mode === 'reverse' ? 'VPS反向国内三网探测' : '国内探针正向探测';
+      const tip = `国内探活(${modeLabel}) ${c.checked_at||''}｜判定:${method}｜TCP${c.tcp_port ? ':' + c.tcp_port + ' ' : ''}${c.tcp_ms != null ? c.tcp_ms : '-'}ms｜ICMP ${c.ping_ms != null ? c.ping_ms : '-'}ms｜尝试端口:${tried}${c.err ? '｜' + c.err : ''}`;
+      let cls = 'badge-danger';
+      let txt = '无响应';
+      if (blocked) {
+        cls = 'badge-warning';
+        txt = '代理端口不通';
+      } else if (reach) {
+        cls = 'badge-success';
+        if (method === 'tcp') txt = `TCP ${c.tcp_ms ?? ''}ms`;
+        else if (method === 'reverse_tcp') txt = `回程TCP ${c.tcp_ms ?? ''}ms`;
+        else if (method === 'icmp') txt = `ICMP ${c.ping_ms ?? ''}ms`;
+        else if (method === 'reverse_icmp') txt = `回程ICMP ${c.ping_ms ?? ''}ms`;
+        else txt = '在线';
+      }
+      badges.push(`<span class="badge ${cls} badge-sm" title="${escapeHtml(tip)}">🇨🇳 ${escapeHtml(txt)}</span>`);
     }
 
     // 探针控制按钮
@@ -870,10 +890,10 @@ function renderServers() {
 
     // 三指标（带具体数值）
     const miniMetric = (label, val, detail) => `<div class="v46-metric">
-      <span class="v46-metric-label">${label}</span>
+      <span class="v46-metric-label">${escapeHtml(label)}</span>
       <div class="v46-metric-main">
         <div class="v46-metric-bar"><i style="width:${val||0}%;background:${pc(val)}"></i></div>
-        <span class="v46-metric-detail">${detail||''}</span>
+        <span class="v46-metric-detail">${escapeHtml(detail||'')}</span>
       </div>
       <b style="color:${pc(val)}">${val==null?'-':val+'%'}</b>
     </div>`;
@@ -1870,11 +1890,19 @@ document.addEventListener('DOMContentLoaded', () => {
 function openGlobalConfigModal() {
   const g = state.config.global || {};
   document.getElementById('cfg-push-url').value = g.push_url || '';
-  document.getElementById('cfg-push-token').value = g.push_token || '';
+  const pushTokEl = document.getElementById('cfg-push-token');
+  if (pushTokEl) {
+    pushTokEl.value = g.push_token || '';
+    pushTokEl.placeholder = g.push_token_set ? '已保存 Token (留空保持不变)' : 'WEB_PASSWORD';
+  }
   const clusterUrlEl = document.getElementById('cfg-cluster-public-url');
   if (clusterUrlEl) clusterUrlEl.value = g.cluster_public_url || '';
   document.getElementById('cfg-auto-push').checked = g.auto_push !== false;
-  document.getElementById('cfg-cf-dns-token').value = g.cf_dns_token || '';
+  const cfTokEl = document.getElementById('cfg-cf-dns-token');
+  if (cfTokEl) {
+    cfTokEl.value = g.cf_dns_token || '';
+    cfTokEl.placeholder = g.cf_dns_token_set ? '已保存 Cloudflare Token (留空保持不变)' : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...';
+  }
 
   const protos = g.default_protocols || {};
   document.getElementById('cfg-proto-reality').checked = protos.reality !== false;
@@ -1907,7 +1935,18 @@ function openGlobalConfigModal() {
   if (document.getElementById('cfg-cn-probe-host')) document.getElementById('cfg-cn-probe-host').value = g.cn_probe_host || '';
   if (document.getElementById('cfg-cn-probe-port')) document.getElementById('cfg-cn-probe-port').value = g.cn_probe_port || 22;
   if (document.getElementById('cfg-cn-probe-user')) document.getElementById('cfg-cn-probe-user').value = g.cn_probe_user || 'root';
-  if (document.getElementById('cfg-cn-probe-password')) document.getElementById('cfg-cn-probe-password').value = g.cn_probe_password || '';
+  const cnPwdEl = document.getElementById('cfg-cn-probe-password');
+  if (cnPwdEl) {
+    cnPwdEl.value = g.cn_probe_password || '';
+    cnPwdEl.placeholder = g.cn_probe_password_set ? '已保存密码 (留空保持不变)' : '留空走私钥或本机密钥';
+  }
+  const cnKeyEl = document.getElementById('cfg-cn-probe-private-key');
+  if (cnKeyEl) {
+    cnKeyEl.value = g.cn_probe_private_key || '';
+    cnKeyEl.placeholder = g.cn_probe_private_key_set
+      ? '已保存 SSH 私钥 (留空保持原私钥不变)'
+      : '可选：粘贴国内探针机的 SSH 私钥；密码与私钥均留空时尝试本机 ~/.ssh 密钥';
+  }
 
   const adminPwdInput = document.getElementById('cfg-admin-password');
   if (adminPwdInput) adminPwdInput.value = '';
@@ -1979,6 +2018,7 @@ async function saveGlobalConfig() {
     cn_probe_port: parseInt(document.getElementById('cfg-cn-probe-port')?.value) || 22,
     cn_probe_user: document.getElementById('cfg-cn-probe-user') ? (document.getElementById('cfg-cn-probe-user').value.trim() || 'root') : 'root',
     cn_probe_password: document.getElementById('cfg-cn-probe-password') ? document.getElementById('cfg-cn-probe-password').value : '',
+    cn_probe_private_key: document.getElementById('cfg-cn-probe-private-key') ? document.getElementById('cfg-cn-probe-private-key').value : '',
     admin_password: document.getElementById('cfg-admin-password') ? document.getElementById('cfg-admin-password').value.trim() : '',
     login_path: document.getElementById('cfg-login-path') ? document.getElementById('cfg-login-path').value.trim() : 'login',
     stealth_mode: document.getElementById('cfg-stealth-mode') ? document.getElementById('cfg-stealth-mode').checked : false
@@ -2041,6 +2081,35 @@ async function testPushTarget() {
   }
 }
 
+async function testCnProbeTarget() {
+  const host = document.getElementById('cfg-cn-probe-host')?.value.trim() || '';
+  const port = parseInt(document.getElementById('cfg-cn-probe-port')?.value) || 22;
+  const user = document.getElementById('cfg-cn-probe-user')?.value.trim() || 'root';
+  const password = document.getElementById('cfg-cn-probe-password')?.value || '';
+  const private_key = document.getElementById('cfg-cn-probe-private-key')?.value || '';
+  if (!host) {
+    showToast('请先输入国内探针机 IP 或域名（本面板在国内可填 127.0.0.1）', 'warning');
+    return;
+  }
+  showToast('正在测试国内探针机 SSH 连通性与 Python3 环境...', 'info');
+  try {
+    const res = await fetch('/api/test_cn_probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host, port, user, password, private_key })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(data.message, 'success');
+    } else {
+      showToast(data.message || '国内探针测试失败', 'error');
+    }
+  } catch (err) {
+    showToast(`测试国内探针出错: ${err.message}`, 'error');
+  }
+}
+window.testCnProbeTarget = testCnProbeTarget;
+
 // ------------------------------------------------------------------------------
 // Add / Edit Server Logic
 // ------------------------------------------------------------------------------
@@ -2059,8 +2128,12 @@ function openServerModal(serverId = null) {
     document.getElementById('srv-port').value = server.port || 22;
     document.getElementById('srv-user').value = server.user || 'root';
     document.getElementById('srv-auth-type').value = server.auth_type || 'password';
-    document.getElementById('srv-password').value = server.password || '';
-    document.getElementById('srv-key').value = server.private_key || '';
+    const srvPwdEl = document.getElementById('srv-password');
+    srvPwdEl.value = server.password || '';
+    srvPwdEl.placeholder = server.password_set ? '已保存密码 (留空保持原密码不变)' : '服务器 root 密码';
+    const srvKeyEl = document.getElementById('srv-key');
+    srvKeyEl.value = server.private_key || '';
+    srvKeyEl.placeholder = server.private_key_set ? '已保存私钥 (留空保持原私钥不变)' : '-----BEGIN OPENSSH PRIVATE KEY-----...';
     let displayTagMain = (server.tag_main || '').trim();
     if (!displayTagMain || displayTagMain === baseName || displayTagMain === server.host) {
       displayTagMain = baseName ? baseName + '本机' : '';
@@ -2086,7 +2159,9 @@ function openServerModal(serverId = null) {
     if (document.getElementById('srv-argo-transport')) document.getElementById('srv-argo-transport').value = server.argo_transport || (state.config?.global?.default_argo_transport) || 'xhttp';
     if (document.getElementById('srv-argo-xhttp-mode')) document.getElementById('srv-argo-xhttp-mode').value = server.argo_xhttp_mode || (state.config?.global?.default_argo_xhttp_mode) || 'stream-up';
     document.getElementById('srv-argo-domain').value = server.argo_domain || '';
-    document.getElementById('srv-argo-token').value = server.argo_token || '';
+    const srvArgoTokEl = document.getElementById('srv-argo-token');
+    srvArgoTokEl.value = server.argo_token || '';
+    srvArgoTokEl.placeholder = server.argo_token_set ? '已保存 Argo Token (留空保持不变)' : '粘贴 cloudflared service install 命令或 eyJ... Token';
 
     const isKey = server.auth_type === 'private_key';
     document.getElementById('grp-password').style.display = isKey ? 'none' : 'block';
@@ -2102,7 +2177,9 @@ function openServerModal(serverId = null) {
     document.getElementById('srv-user').value = 'root';
     document.getElementById('srv-auth-type').value = 'password';
     document.getElementById('srv-password').value = '';
+    document.getElementById('srv-password').placeholder = '服务器 root 密码';
     document.getElementById('srv-key').value = '';
+    document.getElementById('srv-key').placeholder = '-----BEGIN OPENSSH PRIVATE KEY-----...';
 
     document.getElementById('srv-tag-main').value = '';
     document.getElementById('srv-tag-argo').value = '';
@@ -2121,6 +2198,7 @@ function openServerModal(serverId = null) {
     if (document.getElementById('srv-argo-xhttp-mode')) document.getElementById('srv-argo-xhttp-mode').value = (state.config && state.config.global && state.config.global.default_argo_xhttp_mode) || 'stream-up';
     document.getElementById('srv-argo-domain').value = '';
     document.getElementById('srv-argo-token').value = '';
+    document.getElementById('srv-argo-token').placeholder = '粘贴 cloudflared service install 命令或 eyJ... Token';
 
     document.getElementById('grp-password').style.display = 'block';
     document.getElementById('grp-private-key').style.display = 'none';
@@ -3172,7 +3250,8 @@ window.submitChangePassword = submitChangePassword;
         const data = await cloned.json();
           showToast('登录凭据已失效或未授权，即将跳转到登录入口...', 'warning');
           setTimeout(() => {
-            window.location.href = '/';
+            const lp = ((state.config && state.config.global && state.config.global.login_path) || 'login').replace(/^\/+/, '');
+            window.location.href = '/' + (lp || 'login');
           }, 800);
       } catch (e) {}
     }
@@ -3189,7 +3268,7 @@ async function cnCheckServer(serverId) {
     const data = await res.json();
     if (data.success) {
       showToast(data.message || '已发起国内探活', 'info');
-      if (data.task_id) openTerminal(data.task_id, '国内探活（阿里云成都 → 各节点）');
+      if (data.task_id) openTerminal(data.task_id, '国内可达检测');
     } else {
       showToast(data.message || '发起失败', 'error');
     }
@@ -3205,7 +3284,7 @@ async function cnCheckAll(serverIds) {
     const data = await res.json();
     if (data.success) {
       showToast(data.message || '已发起批量国内探活', 'info');
-      if (data.task_id) openTerminal(data.task_id, '国内探活（阿里云成都 → 各节点）');
+      if (data.task_id) openTerminal(data.task_id, '批量国内可达检测');
     } else {
       showToast(data.message || '发起失败', 'error');
     }
@@ -3419,11 +3498,12 @@ function renderServerNodesModal(data, isCached) {
   const mkRow = (uri) => {
     const hashIdx = uri.lastIndexOf('#');
     const tag = hashIdx > -1 ? decodeURIComponent(uri.slice(hashIdx + 1)) : uri.split('://')[0];
-    const encoded = encodeURIComponent(uri);
+    const encoded = encodeURIComponent(uri).replace(/'/g, '%27');
+    const encodedTagMsg = encodeURIComponent(`已复制 ${tag} 节点链接`).replace(/'/g, '%27');
     return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;border:1px solid var(--border-subtle,rgba(255,255,255,.1));background:rgba(255,255,255,.02);">
       <span class="badge badge-info badge-sm" style="flex-shrink:0;">${escapeHtml(tag)}</span>
       <code style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--text-dim);">${escapeHtml(uri)}</code>
-      <button class="btn btn-sm btn-secondary" style="flex-shrink:0;" onclick="copyToClipboard(decodeURIComponent('${encoded}'),'已复制 ${escapeHtml(tag)} 节点链接')">复制</button>
+      <button class="btn btn-sm btn-secondary" style="flex-shrink:0;" onclick="copyToClipboard(decodeURIComponent('${encoded}'),decodeURIComponent('${encodedTagMsg}'))">复制</button>
     </div>`;
   };
   document.getElementById('nodes-argo-list').innerHTML = argoNodes.length

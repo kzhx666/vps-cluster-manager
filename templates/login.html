@@ -565,8 +565,15 @@
           if (data.success) {
             btn.innerHTML = '✅ 身份验证通过，正在跳转...';
             setTimeout(() => { 
-              const redirect = new URLSearchParams(window.location.search).get('next') || '/';
-              window.location.href = redirect; 
+              const rawNext = new URLSearchParams(window.location.search).get('next') || '/';
+              let safeRedirect = '/';
+              try {
+                const u = new URL(rawNext, window.location.origin);
+                if (u.origin === window.location.origin && u.pathname.startsWith('/') && !u.pathname.startsWith('//') && !u.pathname.includes('\\')) {
+                  safeRedirect = u.pathname + u.search + u.hash;
+                }
+              } catch (e) { safeRedirect = '/'; }
+              window.location.href = safeRedirect;
             }, 500);
           } else {
             showAlert(data.message || '密码错误，请重新输入');
