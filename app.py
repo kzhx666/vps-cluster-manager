@@ -3758,9 +3758,9 @@ grep -E '^SB_ARGO_(TRANSPORT|MODE|DOMAIN)=' /etc/sing-box/.sb_state 2>/dev/null 
 echo "---PORTS---"
 ss -lntu 2>/dev/null | awk '{print $1,$5}' || netstat -lntu 2>/dev/null | awk '{print $1,$4}'
 echo "---IPS---"
-curl -s4m4 ip.sb 2>/dev/null || wget -qO- -T 4 -4 ip.sb 2>/dev/null || true
+timeout 3 curl -s4 -m 3 ip.sb 2>/dev/null || true
 echo ""
-curl -s6m4 ip.sb 2>/dev/null || wget -qO- -T 4 -6 ip.sb 2>/dev/null || true
+timeout 2 curl -s6 -m 2 ip.sb 2>/dev/null || true
 echo "---BBR---"
 sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo "unknown"
 sysctl -n net.core.default_qdisc 2>/dev/null || cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo "unknown"
