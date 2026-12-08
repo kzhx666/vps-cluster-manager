@@ -806,9 +806,10 @@ function renderServers() {
         if (!d) return '';
         const ms = d.ms;
         const ok = d.ok && ms != null;
-        const statusTxt = ok ? '正常' : '超时';
-        const statusCls = ok ? 'ok' : 'timeout';
-        const msTxt = ms != null ? (ms + 'ms') : '超时';
+        const limited = (!ok) && d.icmp_limited === true;
+        const statusTxt = ok ? '正常' : (limited ? 'ICMP被限' : '超时');
+        const statusCls = ok ? 'ok' : (limited ? 'limited' : 'timeout');
+        const msTxt = ms != null ? (ms + 'ms') : (limited && d.fallback_ms != null ? '国内通 ' + Math.round(d.fallback_ms) + 'ms' : '超时');
         const lossTxt = (d.loss != null ? d.loss : 100) + '%';
         // 绿红分段进度条: 3次ping逐次结果,绿=通红=丢; 兼容旧数据无probes
         let barHtml;

@@ -3077,6 +3077,24 @@ def isp_ping_server(server):
                 "ip": targets.get(isp, ""),
                 "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
+        # 三网全部不可达时补测通用国内地址：能通说明只是 ICMP 被限，不是节点挂了
+        if result and all(v.get("ok") is not True for v in result.values()):
+            try:
+                _c, _fb = runner.run_cmd(
+                    "ping -c 4 -W 1 223.5.5.5 2>/dev/null || ping -c 4 -W 1 114.114.114.114 2>/dev/null",
+                    timeout=20)
+                _m = re.search(r"min/avg/max[^=]*=\s*([\d.]+)/([\d.]+)/", _fb or "")
+                _fb_ms = float(_m.group(2)) if _m else None
+                if _fb_ms is None:
+                    _m2 = re.search(r"(\d+) packets transmitted, (\d+) (?:packets )?received", _fb or "")
+                    if _m2 and int(_m2.group(2)) > 0:
+                        _fb_ms = 0.0
+                if _fb_ms is not None:
+                    for _v in result.values():
+                        _v["icmp_limited"] = True
+                        _v["fallback_ms"] = _fb_ms
+            except Exception:
+                pass
     except Exception as e:
         for isp in targets:
             result[isp] = {"ms": None, "loss": 100, "ok": False,
