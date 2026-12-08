@@ -2981,7 +2981,7 @@ ISP_TARGETS_DEFAULT = {
 }
 
 ISP_PING_SH = r'''#!/bin/bash
-# 在目标VPS上执行: 对每个成都运营商IP逐次ping三次,输出每次通断+延迟,供面板画绿红分段进度条
+# 在目标VPS上执行: 对每个成都运营商IP ping 20次,输出每次通断+延迟,供面板画绿红分段进度条
 # 输出: ISP_RESULT|运营商|平均延迟|丢包率|逐次结果(1:ms,0:- ...)
 items="$1"
 for item in $items; do
@@ -2990,9 +2990,9 @@ for item in $items; do
   seq=""
   sum=0
   cnt=0
-  for i in 1 2 3; do
-    out=$(ping -c 1 -W 2 "$ip" 2>/dev/null)
-    t=$(echo "$out" | grep -oE 'time=[0-9.]+' | head -1 | cut -d= -f2)
+  raw=$(ping -c 20 -i 0.2 -W 1 "$ip" 2>/dev/null)
+  for i in $(seq 1 20); do
+    t=$(echo "$raw" | grep -E "icmp_seq=$i " | grep -oE 'time=[0-9.]+' | head -1 | cut -d= -f2)
     if [ -n "$t" ]; then
       seq="${seq}1:$t,"
       sum=$(awk "BEGIN{print $sum+$t}")
@@ -3001,7 +3001,7 @@ for item in $items; do
       seq="${seq}0:-,"
     fi
   done
-  loss=$(( (3-cnt)*100/3 ))
+  loss=$(( (20-cnt)*100/20 ))
   if [ "$cnt" -gt 0 ]; then
     avg=$(awk "BEGIN{printf \"%.3f\", $sum/$cnt}")
   else
