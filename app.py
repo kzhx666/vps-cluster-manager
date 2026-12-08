@@ -2991,8 +2991,11 @@ for item in $items; do
   sum=0
   cnt=0
   raw=$(ping -c 20 -i 0.2 -W 1 "$ip" 2>/dev/null)
-  for i in $(seq 1 20); do
-    t=$(echo "$raw" | grep -E "icmp_seq=$i " | grep -oE 'time=[0-9.]+' | head -1 | cut -d= -f2)
+  map=$(echo "$raw" | awk '/time=/ { if (match($0,/(icmp_seq|seq)=[0-9]+/)) { s=substr($0,RSTART,RLENGTH); sub(/^[^=]*=/,"",s); if (match($0,/time=[0-9.]+/)) { t=substr($0,RSTART+5,RLENGTH-5); print s" "t } } }')
+  base=$(echo "$map" | head -1 | cut -d" " -f1)
+  if [ -z "$base" ]; then base=1; fi
+  for i in $(seq "$base" $((base+19))); do
+    t=$(echo "$map" | awk -v k="$i" '$1==k{print $2; exit}')
     if [ -n "$t" ]; then
       seq="${seq}1:$t,"
       sum=$(awk "BEGIN{print $sum+$t}")
