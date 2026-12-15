@@ -147,6 +147,7 @@ DEFAULT_CONFIG = {
         "default_ssh_port": 22,
         "default_ssh_user": "root",
         "install_script_url": "https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh",
+        "install_script_token": "",
         "concurrency": 5,
         "auto_inspect": False,
         "auto_inspect_interval": 60,
@@ -519,6 +520,87 @@ class SSHRunner:
                     log_callback(clean_line)
             proc.wait()
             return proc.returncode, "\n".join(output_lines)
+
+    def upload_text(self, remote_path, content_str, mode=0o700, timeout=60):
+        """将脚本文本通过 SFTP（不可用时自动降级为 SSH stdin 流）安全直推至远端 VPS，凭据永不离开面板机。"""
+        data_bytes = content_str.replace('\r\n', '\n').replace('\r', '\n').encode('utf-8')
+        if PARAMIKO_AVAILABLE and self.client:
+            # 1. 优先走 Paramiko SFTP（最快且无 Shell 长度/转义问题）
+            sftp = None
+            try:
+                sftp = self.client.open_sftp()
+                with sftp.open(remote_path, 'wb') as rf:
+                    rf.write(data_bytes)
+                try:
+                    sftp.chmod(remote_path, mode)
+                except Exception:
+                    pass
+                return "sftp"
+            except Exception:
+                pass
+            finally:
+                if sftp:
+                    try:
+                        sftp.close()
+                    except Exception:
+                        pass
+
+            # 2. 兼容未装 openssh-sftp-server 的极简 Alpine/NAT 主机：通过 SSH exec stdin 流式传输 gzip+base64
+            import base64 as _b64, gzip as _gzip
+            gz_b64 = _b64.b64encode(_gzip.compress(data_bytes, compresslevel=6))
+            raw_b64 = _b64.b64encode(data_bytes)
+            q_path = shlex.quote(remote_path)
+            oct_mode = format(mode, 'o')
+            # 先尝试 gzip+base64（体积小 4 倍），若远端缺 gzip 则退回纯 base64
+            for payload_b, cmd_tpl, via in (
+                (gz_b64, f"command -v gzip >/dev/null 2>&1 && base64 -d | gzip -dc > {q_path} && chmod {oct_mode} {q_path}", "ssh-stream-gz"),
+                (raw_b64, f"base64 -d > {q_path} && chmod {oct_mode} {q_path}", "ssh-stream-b64"),
+            ):
+                transport = self.client.get_transport()
+                ch = transport.open_session()
+                ch.set_combine_stderr(True)
+                ch.settimeout(timeout)
+                ch.exec_command(cmd_tpl)
+                view = memoryview(payload_b)
+                pos = 0
+                step = 16384
+                while pos < len(view):
+                    ch.sendall(view[pos:pos + step])
+                    pos += step
+                ch.shutdown_write()
+                # 读尽输出等待退出码
+                st = time.time()
+                out_chunks = []
+                while True:
+                    if ch.recv_ready():
+                        chunk = ch.recv(4096)
+                        if not chunk:
+                            break
+                        out_chunks.append(chunk)
+                    elif ch.exit_status_ready():
+                        break
+                    else:
+                        time.sleep(0.03)
+                    if time.time() - st > timeout:
+                        ch.close()
+                        raise TimeoutError(f"上传文件超时 ({timeout}s)")
+                rc = ch.recv_exit_status()
+                ch.close()
+                if rc == 0:
+                    return via
+            raise RuntimeError("SFTP 与 SSH 流式上传均失败，请确认目标机 /tmp 可写且具备 base64 命令")
+        else:
+            q_path = shlex.quote(remote_path)
+            oct_mode = format(mode, 'o')
+            ssh_cmd = [
+                'ssh', '-o', 'StrictHostKeyChecking=no', '-o', f'ConnectTimeout={self.timeout}',
+                '-p', str(self.port), f'{self.user}@{self.host}',
+                f"cat > {q_path} && chmod {oct_mode} {q_path}"
+            ]
+            proc = subprocess.run(ssh_cmd, input=data_bytes, capture_output=True, timeout=timeout)
+            if proc.returncode != 0:
+                raise RuntimeError(f"ssh 上传失败 (exit {proc.returncode}): {proc.stderr.decode('utf-8', 'replace')[:160]}")
+            return "ssh-cli"
 
     def close(self):
         if self.client:
@@ -1224,6 +1306,194 @@ def sync_health_to_sub_panel(cfg=None, timeout=8):
         return False, str(e)
 
 
+_INSTALL_SCRIPT_CACHE = {}
+_INSTALL_SCRIPT_CACHE_LOCK = threading.Lock()
+INSTALL_SCRIPT_CACHE_TTL = 60  # 秒：批量部署多台 VPS 时复用同一次 GitHub 拉取结果，避免高频限流
+
+
+def _parse_github_raw_or_blob(url):
+    """解析 GitHub raw/blob URL -> (owner, repo, ref, file_path) 或 None。"""
+    try:
+        pu = urllib.parse.urlparse((url or "").strip())
+        host = (pu.hostname or "").lower()
+        parts = [p for p in pu.path.split("/") if p]
+        if host == "raw.githubusercontent.com" and len(parts) >= 4:
+            # 兼容 /owner/repo/refs/heads/<branch>/<path> 与 /owner/repo/<ref>/<path>
+            owner, repo = parts[0], parts[1]
+            if len(parts) >= 6 and parts[2] == "refs" and parts[3] in ("heads", "tags"):
+                ref = parts[4]
+                fpath = "/".join(parts[5:])
+            else:
+                ref = parts[2]
+                fpath = "/".join(parts[3:])
+            return owner, repo, ref, fpath
+        if host == "github.com" and len(parts) >= 5 and parts[2] in ("blob", "raw"):
+            owner, repo, ref = parts[0], parts[1], parts[3]
+            fpath = "/".join(parts[4:])
+            return owner, repo, ref, fpath
+    except Exception:
+        pass
+    return None
+
+
+def _extract_script_version(content):
+    m = re.search(r'Sing-box[^\n]{0,60}?(v\d+\.\d+(?:\.\d+)?)', content or '')
+    return m.group(1) if m else ""
+
+
+def _http_get_text(url, headers, timeout=20):
+    """使用 requests（优先）或 urllib 执行 GET，返回 (status_code, text, err_str)。"""
+    if REQUESTS_AVAILABLE:
+        try:
+            resp = requests.get(url, headers=headers, timeout=timeout)
+            return resp.status_code, resp.text, ""
+        except Exception as e:
+            return 0, "", str(e)
+    try:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace"), ""
+    except urllib.error.HTTPError as e:
+        return e.code, "", f"HTTP {e.code}"
+    except Exception as e:
+        return 0, "", str(e)
+
+
+def fetch_install_script_on_panel(global_cfg, force_refresh=False, override_url=None, override_token=None):
+    """
+    在面板服务端拉取 sb-install-plus 的 install.sh（支持 GitHub 私有仓库 Fine-grained PAT、公开源与本地文件）。
+    返回 (ok, content_or_err, meta_dict)。Token 仅驻留面板内存，永不写入日志或下发给目标 VPS。
+    """
+    g = global_cfg or {}
+    script_url = (override_url if override_url is not None else g.get("install_script_url") or "").strip()
+    if not script_url:
+        script_url = "https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh"
+    token = (
+        (override_token if override_token is not None else g.get("install_script_token"))
+        or os.environ.get("GITHUB_SCRIPT_TOKEN")
+        or os.environ.get("INSTALL_SCRIPT_TOKEN")
+        or ""
+    ).strip()
+
+    # 1. 支持本地脚本直推模式：url 填 "local" / "file://..." 或本地文件路径
+    local_candidates = []
+    if script_url.lower() == "local":
+        local_candidates = [os.path.join(DATA_DIR, "install.sh"), os.path.join(BASE_DIR, "install_sb.sh")]
+    elif script_url.lower().startswith("file://"):
+        local_candidates = [urllib.parse.unquote(script_url[7:])]
+    elif os.path.isfile(script_url):
+        local_candidates = [script_url]
+
+    if local_candidates:
+        for lp in local_candidates:
+            if os.path.isfile(lp):
+                try:
+                    with open(lp, "r", encoding="utf-8", errors="replace") as f:
+                        txt = f.read()
+                    if len(txt) >= 500 and "Sing-box" in txt:
+                        txt = txt.replace("\r\n", "\n").replace("\r", "\n")
+                        return True, txt, {
+                            "source": f"本地文件 ({os.path.basename(lp)})",
+                            "size_bytes": len(txt.encode("utf-8")),
+                            "lines": txt.count("\n") + 1,
+                            "version": _extract_script_version(txt),
+                            "private_mode": False,
+                            "cached": False,
+                        }
+                except Exception as e:
+                    return False, f"读取本地脚本失败 ({lp}): {e}", {"private_mode": False}
+        return False, f"未找到本地安装脚本文件（请放置到 {os.path.join(DATA_DIR, 'install.sh')}）", {"private_mode": False}
+
+    pu = urllib.parse.urlparse(script_url)
+    if pu.scheme not in ("http", "https") or not pu.netloc:
+        return False, "脚本源地址格式无效，仅支持 http(s):// URL 或 local", {"private_mode": bool(token)}
+
+    tok_fp = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else "public"
+    cache_key = (script_url, tok_fp)
+    now = time.time()
+    if not force_refresh:
+        with _INSTALL_SCRIPT_CACHE_LOCK:
+            cached = _INSTALL_SCRIPT_CACHE.get(cache_key)
+            if cached and (now - cached["ts"] < INSTALL_SCRIPT_CACHE_TTL):
+                meta = dict(cached["meta"])
+                meta["cached"] = True
+                return True, cached["content"], meta
+
+    # 2. 构造拉取通道列表（私有仓库优先走官方 GitHub Contents API，无 CDN 缓存延迟且完全支持 Fine-grained PAT）
+    gh_info = _parse_github_raw_or_blob(script_url)
+    attempts = []
+    base_ua = "vps-cluster-manager/1.0"
+    if gh_info:
+        owner, repo, ref, fpath = gh_info
+        api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{fpath}?ref={urllib.parse.quote(ref, safe='')}"
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{fpath}"
+        api_headers = {
+            "User-Agent": base_ua,
+            "Accept": "application/vnd.github.raw+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Cache-Control": "no-cache",
+        }
+        raw_headers = {
+            "User-Agent": base_ua,
+            "Accept": "application/vnd.github.v3.raw",
+            "Cache-Control": "no-cache",
+        }
+        if token:
+            api_headers["Authorization"] = f"Bearer {token}"
+            raw_headers["Authorization"] = f"Bearer {token}"
+            attempts.append(("GitHub Contents API (私有鉴权)", api_url, api_headers))
+            attempts.append(("GitHub Raw (私有鉴权)", raw_url, raw_headers))
+        else:
+            attempts.append(("GitHub Raw", f"{raw_url}?t={int(now)}", raw_headers))
+            attempts.append(("GitHub Contents API", api_url, api_headers))
+    else:
+        hdrs = {"User-Agent": base_ua, "Cache-Control": "no-cache"}
+        if token:
+            hdrs["Authorization"] = f"Bearer {token}"
+        attempts.append(("自定义脚本源" + (" (Bearer鉴权)" if token else ""), script_url, hdrs))
+
+    errors = []
+    for label, target_u, hdrs in attempts:
+        code, body, err = _http_get_text(target_u, hdrs, timeout=20)
+        if code == 200 and body and len(body) >= 1000 and "Sing-box" in body:
+            clean_txt = body.replace("\r\n", "\n").replace("\r", "\n")
+            meta = {
+                "source": label,
+                "size_bytes": len(clean_txt.encode("utf-8")),
+                "lines": clean_txt.count("\n") + 1,
+                "version": _extract_script_version(clean_txt),
+                "private_mode": bool(token),
+                "cached": False,
+            }
+            with _INSTALL_SCRIPT_CACHE_LOCK:
+                _INSTALL_SCRIPT_CACHE[cache_key] = {"ts": time.time(), "content": clean_txt, "meta": meta}
+            # 同步保存一份受保护的本地离线缓存快照
+            try:
+                cache_file = os.path.join(DATA_DIR, ".sb_install_cache.sh")
+                os.makedirs(DATA_DIR, exist_ok=True)
+                with open(cache_file, "w", encoding="utf-8") as cf:
+                    cf.write(clean_txt)
+                _chmod_600(cache_file)
+            except Exception:
+                pass
+            return True, clean_txt, meta
+        if code == 401:
+            errors.append(f"{label}: HTTP 401 (Token 无效或已过期)")
+        elif code == 403:
+            errors.append(f"{label}: HTTP 403 (Token 缺少该仓库 Contents: Read-only 权限或触发限流)")
+        elif code == 404:
+            if token:
+                errors.append(f"{label}: HTTP 404 (仓库/分支/路径不存在，或 Fine-grained PAT 未勾选该私有仓库)")
+            else:
+                errors.append(f"{label}: HTTP 404 (若为私有仓库，请填写 GitHub Fine-grained PAT)")
+        elif code == 200:
+            errors.append(f"{label}: 返回内容校验失败（非有效 Sing-box 安装脚本）")
+        else:
+            errors.append(f"{label}: {err or f'HTTP {code}'}")
+
+    return False, "；".join(errors) or "拉取脚本失败", {"private_mode": bool(token)}
+
+
 # ------------------------------------------------------------------------------
 # Worker: Single Server Deployment
 # ------------------------------------------------------------------------------
@@ -1423,9 +1693,48 @@ def deploy_server_worker(task_id, server_id):
 
         append_task_log(task_id, f"部署参数就绪: 端口策略 [{port_info['allocated_summary']}], Argo 隧道 [{argo_status_desc}]", progress=55)
 
-        ts = int(time.time())
-        q_surl = shlex.quote(script_url)
-        deploy_cmd = f"""
+        # 优先在面板本机拉取脚本（私有仓库使用 Fine-grained PAT，Token 永不下发至目标 VPS），经 SFTP/SSH 通道直推
+        has_priv_token = bool(
+            (global_cfg.get("install_script_token") or os.environ.get("GITHUB_SCRIPT_TOKEN") or os.environ.get("INSTALL_SCRIPT_TOKEN") or "").strip()
+        )
+        ok_dl, script_body_or_err, dl_meta = fetch_install_script_on_panel(global_cfg)
+        remote_script = f"/tmp/sb_install_{uuid.uuid4().hex[:8]}.sh"
+        q_rscript = shlex.quote(remote_script)
+
+        if ok_dl:
+            try:
+                via = runner.upload_text(remote_script, script_body_or_err, mode=0o700, timeout=60)
+                ver_tag = f" {dl_meta['version']}" if dl_meta.get('version') else ""
+                kb = round(dl_meta.get("size_bytes", 0) / 1024.0, 1)
+                cache_tag = "·命中缓存" if dl_meta.get("cached") else ""
+                append_task_log(
+                    task_id,
+                    f"[OK] 面板已安全拉取部署脚本{ver_tag} ({dl_meta.get('source', '')}{cache_tag}, {kb} KB)，并通过 {via} 直推至目标 VPS（Token 零暴露）",
+                    progress=58,
+                )
+            except Exception as ue:
+                append_task_log(task_id, f"[ERR] 脚本推送至目标 VPS 失败: {ue}", step="推送异常", progress=100)
+                raise RuntimeError(f"通过 SSH 推送部署脚本失败: {ue}")
+
+            deploy_cmd = f"""
+{chr(10).join(env_exports)}
+/bin/bash {q_rscript} --auto
+INSTALL_CODE=$?
+rm -f {q_rscript}
+if [ "$INSTALL_CODE" -ne 0 ]; then
+  echo "部署脚本执行失败，退出代码: $INSTALL_CODE"
+  exit "$INSTALL_CODE"
+fi
+"""
+        elif has_priv_token or script_url.lower() == "local" or script_url.lower().startswith("file://"):
+            # 私有仓库模式/本地模式拉取失败时必须明确报错，绝不向目标 VPS 泄露 Token 或回退公开源
+            raise RuntimeError(f"面板拉取私有部署脚本失败: {script_body_or_err}")
+        else:
+            # 公开仓库且面板机无法访问 GitHub（如国内机部署面板）时，自动回退由目标海外 VPS 直接拉取公开源
+            append_task_log(task_id, f"[WARN] 面板直拉公开源失败 ({script_body_or_err})，自动切换由目标 VPS 直接拉取公开脚本...", progress=57)
+            ts = int(time.time())
+            q_surl = shlex.quote(script_url)
+            deploy_cmd = f"""
 {chr(10).join(env_exports)}
 BASE_SURL={q_surl}
 INSTALL_URLS="${{BASE_SURL}}?t={ts} ${{BASE_SURL}} https://fastly.jsdelivr.net/gh/kzhx666/sb-install-plus@main/install.sh https://cdn.jsdelivr.net/gh/kzhx666/sb-install-plus@main/install.sh"
@@ -1433,8 +1742,8 @@ INSTALL_URLS="${{BASE_SURL}}?t={ts} ${{BASE_SURL}} https://fastly.jsdelivr.net/g
 DL_OK=0
 for u in $INSTALL_URLS; do
   echo "正在获取部署脚本: $u ..."
-  if curl -fsSL --connect-timeout 8 -m 30 "$u" -o /tmp/sb_install.sh 2>/dev/null || wget -q -T 20 -O /tmp/sb_install.sh "$u" 2>/dev/null; then
-    if [ -s /tmp/sb_install.sh ] && grep -q "Sing-box" /tmp/sb_install.sh 2>/dev/null; then
+  if curl -fsSL --connect-timeout 8 -m 30 "$u" -o {q_rscript} 2>/dev/null || wget -q -T 20 -O {q_rscript} "$u" 2>/dev/null; then
+    if [ -s {q_rscript} ] && grep -q "Sing-box" {q_rscript} 2>/dev/null; then
       DL_OK=1
       echo "部署脚本拉取成功并校验通过！"
       break
@@ -1447,10 +1756,10 @@ if [ "$DL_OK" -ne 1 ]; then
   exit 1
 fi
 
-chmod +x /tmp/sb_install.sh
-/bin/bash /tmp/sb_install.sh --auto
+chmod +x {q_rscript}
+/bin/bash {q_rscript} --auto
 INSTALL_CODE=$?
-rm -f /tmp/sb_install.sh
+rm -f {q_rscript}
 if [ "$INSTALL_CODE" -ne 0 ]; then
   echo "部署脚本执行失败，退出代码: $INSTALL_CODE"
   exit "$INSTALL_CODE"
@@ -2117,7 +2426,7 @@ def sanitize_server_for_client(srv):
 
 def sanitize_global_for_client(g):
     gc = json.loads(json.dumps(g or {}))
-    for secret_fld in ("admin_password", "push_token", "cf_dns_token", "cn_probe_password", "cn_probe_private_key"):
+    for secret_fld in ("admin_password", "push_token", "cf_dns_token", "install_script_token", "cn_probe_password", "cn_probe_private_key"):
         gc[f"{secret_fld}_set"] = bool(gc.get(secret_fld))
         gc[secret_fld] = ""
     if isinstance(gc.get("komari"), dict):
@@ -2153,7 +2462,7 @@ def update_global_config():
         cfg = load_config()
         g = cfg.setdefault("global", {})
         # 敏感字段留空代表保持原值不变（除非显式传 clear_<field>=True）
-        for secret_fld in ("admin_password", "push_token", "cf_dns_token", "cn_probe_password", "cn_probe_private_key"):
+        for secret_fld in ("admin_password", "push_token", "cf_dns_token", "install_script_token", "cn_probe_password", "cn_probe_private_key"):
             if secret_fld in payload:
                 val = str(payload.get(secret_fld) or "")
                 if secret_fld != "cn_probe_password":
@@ -2173,6 +2482,31 @@ def update_global_config():
         save_config_unlocked(cfg)
         safe_g = sanitize_global_for_client(g)
     return jsonify({"success": True, "data": safe_g})
+
+@app.route('/api/test_script_source', methods=['POST'])
+def api_test_script_source():
+    """测试面板本机从 GitHub 私有/公开仓库（或本地文件）拉取 sb-install-plus 脚本是否正常。"""
+    data = request.get_json(silent=True) or {}
+    cfg = load_config()
+    g = cfg.get("global", {})
+    url = (data.get("url") or g.get("install_script_url") or "").strip()
+    token = (data.get("token") or "").strip()
+    if not token and not data.get("clear_token"):
+        token = (g.get("install_script_token") or "").strip()
+
+    ok, content_or_err, meta = fetch_install_script_on_panel(
+        g, force_refresh=True, override_url=url, override_token=token
+    )
+    if ok:
+        kb = round(meta.get("size_bytes", 0) / 1024.0, 1)
+        ver = f" | 版本: {meta['version']}" if meta.get("version") else ""
+        return jsonify({
+            "success": True,
+            "message": f"脚本拉取校验成功！通道: {meta.get('source')} | 大小: {kb} KB ({meta.get('lines')} 行){ver}",
+            "meta": meta,
+        })
+    return jsonify({"success": False, "message": f"拉取失败: {content_or_err}"}), 400
+
 
 @app.route('/api/test_push_target', methods=['POST'])
 def test_push_target():
@@ -4638,12 +4972,29 @@ fi
                         if push_ok:
                             success_count += 1
                     elif action == "update_script":
-                        script_url = cfg.get("global", {}).get("install_script_url", "https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh")
-                        ts = int(time.time())
-                        q_url = shlex.quote(script_url)
-                        cmd = f'''
+                        g_cfg = cfg.get("global", {})
+                        script_url = g_cfg.get("install_script_url", "https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh")
+                        has_priv_token = bool(
+                            (g_cfg.get("install_script_token") or os.environ.get("GITHUB_SCRIPT_TOKEN") or os.environ.get("INSTALL_SCRIPT_TOKEN") or "").strip()
+                        )
+                        ok_dl, body_or_err, dl_meta = fetch_install_script_on_panel(g_cfg)
+                        remote_sh = f"/tmp/sb_refresh_{uuid.uuid4().hex[:8]}.sh"
+                        q_rsh = shlex.quote(remote_sh)
+                        if ok_dl:
+                            via = runner.upload_text(remote_sh, body_or_err, mode=0o700, timeout=45)
+                            cmd = f"/bin/bash {q_rsh} --refresh-sb 2>&1; RC=$?; rm -f {q_rsh}; exit $RC"
+                            rc, out = runner.run_cmd(cmd, timeout=30)
+                            append_task_log(task_id, f"[{name}] 运维脚本更新 ({via}): {out.strip()[:120]}")
+                            if rc == 0:
+                                success_count += 1
+                        elif has_priv_token or script_url.lower() == "local" or script_url.lower().startswith("file://"):
+                            append_task_log(task_id, f"[{name}] 失败: 面板拉取私有脚本异常 ({body_or_err})")
+                        else:
+                            ts = int(time.time())
+                            q_url = shlex.quote(script_url)
+                            cmd = f'''
 URL={q_url}
-TMP_SH="/tmp/sb_refresh_$(date +%s).sh"
+TMP_SH={q_rsh}
 curl -fsSL --connect-timeout 8 -m 30 "${{URL}}?t={ts}" -o "$TMP_SH" 2>/dev/null || \\
 curl -fsSL --connect-timeout 8 -m 30 "$URL" -o "$TMP_SH" 2>/dev/null || \\
 wget -q -T 20 -O "$TMP_SH" "$URL" 2>/dev/null || \\
@@ -4656,9 +5007,10 @@ else
   echo "FAIL: 获取最新安装脚本失败"
 fi
 '''
-                        _, out = runner.run_cmd(cmd, timeout=30)
-                        append_task_log(task_id, f"[{name}] 运维脚本更新: {out.strip()[:120]}")
-                        success_count += 1
+                            _, out = runner.run_cmd(cmd, timeout=30)
+                            append_task_log(task_id, f"[{name}] 运维脚本更新: {out.strip()[:120]}")
+                            if "FAIL:" not in out:
+                                success_count += 1
                     elif action == "reapply_bbr":
                         cmd = r'''
 modprobe tcp_bbr3 2>/dev/null || true

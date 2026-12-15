@@ -1925,6 +1925,17 @@ function openGlobalConfigModal() {
   if (argoXmodeEl) argoXmodeEl.value = g.default_argo_xhttp_mode || 'stream-up';
 
   document.getElementById('cfg-script-url').value = g.install_script_url || '';
+  const scriptTokEl = document.getElementById('cfg-script-token');
+  if (scriptTokEl) {
+    scriptTokEl.value = g.install_script_token || '';
+    scriptTokEl.placeholder = g.install_script_token_set
+      ? '已保存 GitHub Token (留空保持不变)'
+      : 'github_pat_... (公开仓库留空；私有库仅需 Contents: Read-only 权限)';
+  }
+  const clearTokWrap = document.getElementById('grp-script-token-clear');
+  const clearTokChk = document.getElementById('cfg-script-token-clear');
+  if (clearTokWrap) clearTokWrap.style.display = g.install_script_token_set ? 'inline-flex' : 'none';
+  if (clearTokChk) clearTokChk.checked = false;
   const hopInput = document.getElementById('cfg-default-hop-range');
   if (hopInput) hopInput.value = g.default_hop_range !== undefined ? g.default_hop_range : '30000-32000';
   document.getElementById('cfg-concurrency').value = g.concurrency || 5;
@@ -2011,6 +2022,8 @@ async function saveGlobalConfig() {
     default_argo_xhttp_mode: document.getElementById('cfg-argo-xhttp-mode') ? document.getElementById('cfg-argo-xhttp-mode').value : 'stream-up',
     default_hop_range: document.getElementById('cfg-default-hop-range') ? document.getElementById('cfg-default-hop-range').value.trim() : '30000-32000',
     install_script_url: document.getElementById('cfg-script-url').value.trim(),
+    install_script_token: document.getElementById('cfg-script-token') ? document.getElementById('cfg-script-token').value.trim() : '',
+    clear_install_script_token: document.getElementById('cfg-script-token-clear') ? document.getElementById('cfg-script-token-clear').checked : false,
     concurrency: parseInt(document.getElementById('cfg-concurrency').value) || 5,
     auto_inspect: document.getElementById('cfg-auto-inspect').checked,
     auto_inspect_interval: parseInt(document.getElementById('cfg-auto-inspect-interval').value) || 60,
@@ -2081,6 +2094,33 @@ async function testPushTarget() {
     showToast(`测试连通性出错: ${err.message}`, 'error');
   }
 }
+
+async function testScriptSource() {
+  const url = document.getElementById('cfg-script-url')?.value.trim() || '';
+  const token = document.getElementById('cfg-script-token')?.value.trim() || '';
+  const clear_token = document.getElementById('cfg-script-token-clear')?.checked || false;
+  if (!url) {
+    showToast('请先输入 Sing-box 安装脚本源 URL 或 local', 'warning');
+    return;
+  }
+  showToast('正在从面板本机测试拉取与校验脚本...', 'info');
+  try {
+    const res = await fetch('/api/test_script_source', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, token, clear_token })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(data.message, 'success');
+    } else {
+      showToast(data.message || '脚本拉取测试失败', 'error');
+    }
+  } catch (err) {
+    showToast(`测试脚本拉取出错: ${err.message}`, 'error');
+  }
+}
+window.testScriptSource = testScriptSource;
 
 async function testCnProbeTarget() {
   const host = document.getElementById('cfg-cn-probe-host')?.value.trim() || '';

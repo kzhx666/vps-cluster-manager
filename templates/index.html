@@ -544,7 +544,7 @@
           </div>
           <div class="form-row">
             <div class="form-group col-6">
-              <label for="cfg-script-url">Sing-box 安装脚本源:</label>
+              <label for="cfg-script-url">Sing-box 安装脚本源 (支持 GitHub 私有/公开 URL 或 local):</label>
               <input type="text" id="cfg-script-url" value="https://raw.githubusercontent.com/kzhx666/sb-install-plus/main/install.sh">
             </div>
             <div class="form-group col-3">
@@ -554,6 +554,22 @@
             <div class="form-group col-3">
               <label for="cfg-concurrency">批量部署并发数:</label>
               <input type="number" id="cfg-concurrency" value="5" min="1" max="20">
+            </div>
+          </div>
+          <div class="form-row align-center">
+            <div class="form-group col-8">
+              <label for="cfg-script-token">GitHub 私有仓库 Token (Fine-grained PAT，仅面板本机拉取并 SFTP 直推，永不泄露给目标 VPS):</label>
+              <input type="password" id="cfg-script-token" placeholder="github_pat_... (公开仓库留空；私有库仅需 Contents: Read-only 权限)">
+              <div style="display:flex; align-items:center; justify-content:space-between; margin-top:4px;">
+                <span class="input-tip">部署与更新脚本均由面板本机鉴权拉取后经 SSH/SFTP 下发，同时解决纯 IPv6/连不上 GitHub 的 VPS 部署问题。</span>
+                <label id="grp-script-token-clear" class="checkbox-label" style="display:none; font-size:12px; margin-left:8px; white-space:nowrap;">
+                  <input type="checkbox" id="cfg-script-token-clear">
+                  <span>清除已存 Token</span>
+                </label>
+              </div>
+            </div>
+            <div class="form-group col-4 text-right" style="align-self:flex-start; margin-top:26px;">
+              <button type="button" class="btn btn-sm btn-secondary" onclick="testScriptSource()">⚡ 测试脚本拉取</button>
             </div>
           </div>
         </div>
